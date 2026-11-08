@@ -237,7 +237,7 @@ if [ -f "\$CONF" ]; then
     fi
 fi
 
-/usr/sbin/ocs-sr -nogui -q2 -j2 -z1p -i 0 -sfsck "\${ENC_ARGS[@]}" -p poweroff saveparts "Windows_Backup-\$(date +%F-%H%M)" "\$W_DEV"
+/usr/sbin/ocs-sr -nogui -q2 -j2 -z9p -i 0 -sfsck "\${ENC_ARGS[@]}" -p poweroff saveparts "Windows_Backup-\$(date +%F-%H%M)" "\$W_DEV"
 EXIT_CODE=\$?
 
 # 4. Bezpieczne sprzątanie
