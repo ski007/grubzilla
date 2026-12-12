@@ -142,7 +142,7 @@ GrubZilla integrates on-the-fly encryption utilizing modern `gocryptfs` containe
 
 
 
-<img src="./img/image-20261101114010809.png" alt="image-20261101114010809" style="zoom:50%;" />
+<img src="./img/image-20261101114010809.png" alt="image-20261101114010809" style="zoom:30%;" />
 
 
 
