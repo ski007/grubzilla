@@ -139,11 +139,9 @@ GrubZilla integrates on-the-fly encryption utilizing modern `gocryptfs` containe
   *Security Precaution:* The temporary configuration containing the active passphrase is **permanently destroyed via `shred`** immediately upon completion of the imaging run.
   
   
-
-
-
-<img src="./img/image-20261101114010809.png" alt="image-20261101114010809" style="zoom:30%;" />
-
+<p align="center">
+  <img src="img/image-20261101114010809.png" alt="image-20261101114010809.png" width="350" />
+</p>
 
 
 
