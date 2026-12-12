@@ -158,6 +158,12 @@ If your USB drive becomes full and you do not wish to delete the saved backups, 
 
 **GrubZilla** also includes an option to browse and recover files from system backups (though this is limited to uncompressed CloneZilla images, which may be encrypted using gocryptfs). We have the option to choose a path: **USB** / **another location**. The files are read-only; you may copy them to your own drive, but you cannot modify the content of the copies (for security reasons). If the backup was encrypted, we must also provide the password.
 
+<p align="center">
+  <img src="img/Zrzut ekranu z 2026-12-11 18-21-59.png" alt="Zrzut ekranu z 2026-12-11 18-21-59" width="400" />
+</p>
+
+
+
 <img src="./img/Zrzut ekranu z 2026-12-11 18-21-59.png" alt="Zrzut ekranu z 2026-12-11 18-21-59" style="zoom:50%;" />
 
 ###  **9.  Backup compression / decompression** 
