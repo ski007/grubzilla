@@ -171,7 +171,7 @@ Since **GrubZilla** has compression (-z9p) enabled by default to save disk space
 Here, you can choose the destination path for saving the decompressed image; note that when using a USB drive, all copies are saved to a partition named CLONEZILLA_DATA, within a folder called : **DECOMPRESSED**.
 
 <p align="center">
-  <img src="Zrzut ekranu z 2026-12-06 16-52-41.png" alt="Zrzut ekranu z 2026-12-06 16-52-41.png" width="350" />
+  <img src="img/Zrzut ekranu z 2026-12-06 16-52-41.png" alt="Zrzut ekranu z 2026-12-06 16-52-41.png" width="350" />
 </p>
 
 
