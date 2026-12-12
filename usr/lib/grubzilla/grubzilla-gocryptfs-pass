@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+
+import subprocess
+import sys
+
+result = subprocess.run(
+    [
+        "/usr/bin/yad",
+        "--entry",
+        "--title=GrubZilla - Backup Password",
+        "--width=450",
+        "--center",
+        "--entry-label=Enter the backup password:",
+        "--hide-text",
+        "--button=Cancel:1",
+        "--button=OK:0"
+    ],
+    capture_output=True,
+    text=True
+)
+
+if result.returncode != 0:
+    sys.exit(1)
+
+if not result.stdout:
+    sys.exit(1)
+
+sys.stdout.write(result.stdout)
+sys.stdout.flush()

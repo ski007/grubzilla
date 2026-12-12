@@ -1,0 +1,4 @@
+grubzilla: embedded-library *
+grubzilla: unstripped-binary-or-object *
+grubzilla: shared-library-lacks-prerequisites *
+grubzilla: hardening-no-pie *

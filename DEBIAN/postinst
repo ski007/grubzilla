@@ -1,6 +1,10 @@
 #!/bin/bash
 set -e
 
+chmod 755 /usr/bin/grubzilla-file-recovery || true
+chmod 755 /usr/lib/grubzilla/grubzilla-askpass || true
+chmod 755 /usr/lib/grubzilla/vpartclone/vpartclone || true
+
 # 1. Poprawiamy uprawnienia zbiorczo dla pewności (opcjonalne, ale dobre)
 chmod 644 /usr/share/applications/grubzilla*.desktop || true
 chmod 644 /usr/share/pixmaps/grubzilla.png || true
@@ -13,7 +17,8 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 
 # 3. Odświeżamy cache ikon (tylko jeśli używasz folderu icons, ale nie zaszkodzi)
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+if command -v gtk-update-icon-cache >/dev/null 2>&1 &&
+   [ -f /usr/share/icons/hicolor/index.theme ]; then
     gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true
 fi
 

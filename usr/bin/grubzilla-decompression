@@ -1,0 +1,413 @@
+#!/bin/bash
+# GrubZilla — dekompresja kopii Clonezilla
+set -u
+set -o pipefail
+export LC_NUMERIC=C
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+TITLE="GrubZilla – Backup Decompression"
+
+if (( EUID != 0 )); then
+    exec pkexec env \
+        DISPLAY="${DISPLAY:-:0}" \
+        XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" \
+        WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
+        XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+        DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" \
+        "$(readlink -f -- "$0")" "$@"
+fi
+
+dialog() {
+    yad "$1" --title="$TITLE" --center --width=520 --no-markup --text="$2"
+}
+
+fail() {
+    dialog --error "$1"
+    exit 1
+}
+
+choose_destination() {
+    local uid="${PKEXEC_UID:-${SUDO_UID:-0}}" account user desktop_home
+    local -a chooser=(yad --file-selection --directory --center --width=850 --height=550
+        --title="Select a Destination Folder"
+        --button="Cancel:1" --button="Select:0")
+
+    if [[ "$uid" =~ ^[1-9][0-9]*$ ]]; then
+        account=$(getent passwd "$uid") || return 1
+        IFS=: read -r user _ _ _ _ desktop_home _ <<< "$account"
+        runuser -u "$user" -- /usr/bin/env --chdir="$desktop_home" \
+            DISPLAY="${DISPLAY:-}" XAUTHORITY="${XAUTHORITY:-$desktop_home/.Xauthority}" \
+            WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
+            XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+            "${chooser[@]}" --filename="${desktop_home%/}/"
+    else
+        "${chooser[@]}" --filename=/
+    fi
+}
+
+for tool in yad pv zstd rsync findmnt python3; do
+    command -v "$tool" >/dev/null || fail "Required program not found: $tool."
+done
+
+RUN=$(mktemp -d -t grubzilla-decompression.XXXXXXXX) || exit 1
+SOURCE_MOUNT=""
+USB_WRITE_MOUNT=""
+CRYPT_INPUT=""
+CRYPT_OUTPUT=""
+STAGING=""
+WORKER_PID=""
+YAD_PID=""
+
+stop_worker() {
+    if [[ -n "$WORKER_PID" ]]; then
+        kill -TERM -- "-$WORKER_PID" 2>/dev/null || kill -TERM "$WORKER_PID" 2>/dev/null || true
+        sleep 0.2
+        kill -KILL -- "-$WORKER_PID" 2>/dev/null || true
+        wait "$WORKER_PID" 2>/dev/null || true
+        WORKER_PID=""
+    fi
+}
+
+close_progress() {
+    if [[ -n "$YAD_PID" ]]; then
+        kill "$YAD_PID" 2>/dev/null || true
+        wait "$YAD_PID" 2>/dev/null || true
+        YAD_PID=""
+    fi
+}
+
+cleanup() {
+    local problem=0
+    stop_worker
+    close_progress
+    if [[ -n "$CRYPT_OUTPUT" ]]; then
+        fusermount3 -u "$CRYPT_OUTPUT" || problem=1
+    fi
+    if [[ -n "$STAGING" && "$problem" -eq 0 ]]; then
+        rm -rf --one-file-system -- "$STAGING" || problem=1
+    fi
+    if [[ -n "$CRYPT_INPUT" ]]; then
+        fusermount3 -u "$CRYPT_INPUT" || problem=1
+    fi
+    if [[ -n "$USB_WRITE_MOUNT" ]]; then
+        umount "$USB_WRITE_MOUNT" || problem=1
+    fi
+    if [[ -n "$SOURCE_MOUNT" ]]; then
+        umount "$SOURCE_MOUNT" || problem=1
+    fi
+    if (( problem == 0 )); then
+        rm -rf --one-file-system -- "$RUN"
+    else
+        dialog --warning "Could not release all temporary resources in $RUN. The working directory is available for inspection."
+    fi
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+USB_DEVICE=$(blkid -L CLONEZILLA_DATA 2>/dev/null) ||
+    fail "CLONEZILLA_DATA partition not found."
+
+# findmnt w formacie JSON zwraca pełne ścieżki, również ze spacjami.
+usb_mount() {
+    findmnt -Jn -S "$USB_DEVICE" -o TARGET,OPTIONS | python3 -c '
+import json, sys
+for mount in json.load(sys.stdin).get("filesystems", []):
+    if sys.argv[1] != "rw" or "rw" in mount["options"].split(","):
+        print(mount["target"])
+        break
+' "$1" 2>/dev/null
+}
+
+USB_ROOT=$(usb_mount any) || USB_ROOT=""
+if [[ -z "$USB_ROOT" ]]; then
+    mkdir -- "$RUN/usb-source" || fail "Could not prepare the mount point."
+    mount -o rw "$USB_DEVICE" "$RUN/usb-source" ||
+        mount -o ro "$USB_DEVICE" "$RUN/usb-source" ||
+        fail "Could not mount the CLONEZILLA_DATA partition."
+    SOURCE_MOUNT="$RUN/usb-source"
+    USB_ROOT="$SOURCE_MOUNT"
+fi
+
+shopt -s nullglob
+declare -a ROWS=() BACKUPS=()
+declare -A COMPRESSED=()
+for backup in "$USB_ROOT"/*; do
+    [[ -d "$backup" && ! -L "$backup" && ! -e "$backup/.GRUBZILLA_INCOMPLETE" ]] || continue
+    [[ -f "$backup/parts" || -f "$backup/gocryptfs.conf" ]] || continue
+    compressed=("$backup/"*-img.zst "$backup/"*-img.zst.a*)
+    uncompressed=("$backup/"*-img.uncomp "$backup/"*-img.uncomp.a*)
+    format="Other format"
+    if (( ${#compressed[@]} )); then
+        format="Zstandard"
+        COMPRESSED[${#BACKUPS[@]}]=1
+    elif (( ${#uncompressed[@]} )); then
+        format="Uncompressed"
+    fi
+    if [[ -f "$backup/gocryptfs.conf" ]]; then
+        if [[ "$format" == "Other format" ]]; then
+            format="Format detected after unlocking"
+            COMPRESSED[${#BACKUPS[@]}]=1
+        fi
+        format+=" / gocryptfs"
+    fi
+    ROWS+=("${#BACKUPS[@]}" "${backup##*/}" "$format")
+    BACKUPS+=("$backup")
+done
+
+(( ${#BACKUPS[@]} )) || { dialog --info "No Clonezilla backups found."; exit 0; }
+SELECTED=$(yad --list --title="$TITLE" --center --no-markup --width=900 --height=500 \
+    --column=ID --column="Backup" --column="Format" --hide-column=1 \
+    --print-column=1 --button="Cancel:1" --button="Select Backup:0" "${ROWS[@]}") || exit 0
+SELECTED=${SELECTED%|}
+[[ "$SELECTED" =~ ^(0|[1-9][0-9]*)$ && "$SELECTED" -lt ${#BACKUPS[@]} ]] || exit 0
+[[ ${COMPRESSED[$SELECTED]:-0} == 1 ]] ||
+    { dialog --info "Select a backup compressed with Zstandard."; exit 0; }
+BACKUP=${BACKUPS[$SELECTED]}
+NAME=${BACKUP##*/}
+ACTIVE_BACKUP="$BACKUP"
+
+if [[ -f "$BACKUP/gocryptfs.conf" ]]; then
+    for tool in gocryptfs fusermount3; do
+        command -v "$tool" >/dev/null || fail "Required encryption tool not found: $tool."
+    done
+    PASSWORD=$(yad --entry --title="$TITLE" --width=650 --center --hide-text \
+        --entry-label="Enter the password for the selected backup" --button="Cancel:1" --button="OK:0") || exit 0
+    [[ -n "$PASSWORD" ]] || exit 0
+    mkdir -- "$RUN/input" || fail "Could not prepare the backup mount point."
+    if ! gocryptfs -q -ro -passfile /dev/stdin "$BACKUP" "$RUN/input" \
+            <<< "$PASSWORD" >"$RUN/gocryptfs.log" 2>&1; then
+        fail "Could not open the encrypted backup. Check the password and make sure FUSE is available."
+    fi
+    CRYPT_INPUT="$RUN/input"
+    ACTIVE_BACKUP="$CRYPT_INPUT"
+fi
+
+# Wszystkie segmenty danego obrazu składają się na jeden strumień Zstandard.
+declare -A IMAGE_SIZES=()
+declare -a IMAGES=() IMAGE_PARTS=() CHECKSUMS=()
+mapfile -d '' -t IMAGE_PARTS < <(
+    find "$ACTIVE_BACKUP" -maxdepth 1 -type f -name '*-img.zst*' -print0 | LC_ALL=C sort -z
+)
+TOTAL_SIZE=0
+for part in "${IMAGE_PARTS[@]}"; do
+    filename=${part##*/}
+    if [[ ! "$filename" =~ ^(.+-img\.zst)(\.[a-z]{2,})?$ ]]; then
+        fail "Unrecognized image segment name: $filename."
+    fi
+    image=${BASH_REMATCH[1]}
+    if [[ ! -v 'IMAGE_SIZES[$image]' ]]; then
+        IMAGES+=("$image")
+        IMAGE_SIZES["$image"]=0
+    fi
+    size=$(stat -c %s -- "$part") || fail "Could not read the file size."
+    IMAGE_SIZES["$image"]=$(( IMAGE_SIZES[$image] + size ))
+    TOTAL_SIZE=$(( TOTAL_SIZE + size ))
+done
+
+(( TOTAL_SIZE > 0 )) ||
+    { dialog --info "Wybrana kopia nie zawiera obrazu Zstandard."; exit 0; }
+for image in "${IMAGES[@]}"; do
+    segments=("$ACTIVE_BACKUP/$image".*)
+    output="${image%.zst}.uncomp"
+    if [[ -e "$ACTIVE_BACKUP/$output" || -L "$ACTIVE_BACKUP/$output" ]]; then
+        fail "The backup already contains $output. The image to decompress is ambiguous."
+    elif [[ -e "$ACTIVE_BACKUP/$image" ]] && (( ${#segments[@]} )); then
+        fail "The backup contains both a complete image and its segments: $image."
+    fi
+done
+
+DEST_CHOICE=$(yad --list --title="$TITLE – Save Location" --center --no-markup \
+    --width=680 --height=245 --text="Make sure the destination drive has enough free space." \
+    --column=ID --column="Save Location" --hide-column=1 --print-column=1 \
+    --button="Cancel:1" --button="Select:0" \
+    usb "GrubZilla USB drive (CLONEZILLA_DATA)" \
+    other "Other location (choose a folder)") || exit 0
+
+case "${DEST_CHOICE%|}" in
+    usb)
+        USB_WRITABLE=$(usb_mount rw) || USB_WRITABLE=""
+        if [[ -z "$USB_WRITABLE" ]]; then
+            mkdir -- "$RUN/usb-write" || fail "Could not prepare the mount point for write access."
+            mount -o rw "$USB_DEVICE" "$RUN/usb-write" ||
+                fail "Could not make the CLONEZILLA_DATA partition writable."
+            USB_WRITE_MOUNT="$RUN/usb-write"
+            USB_WRITABLE="$USB_WRITE_MOUNT"
+            # Jądro może zamontować urządzenie tylko do odczytu mimo żądania rw.
+            findmnt -rn -M "$USB_WRITABLE" -o OPTIONS | grep -Eq '(^|,)rw(,|$)' ||
+                fail "The CLONEZILLA_DATA partition is read-only."
+        fi
+        DEST_BASE="$USB_WRITABLE/DECOMPRESSED"
+        [[ ! -L "$DEST_BASE" ]] || fail "The DECOMPRESSED folder on the USB drive is a symbolic link."
+        mkdir -p -- "$DEST_BASE" || fail "Could not create the DECOMPRESSED folder on the USB drive."
+        ;;
+    other)
+        DEST_BASE=$(choose_destination) || exit 0
+        DEST_BASE=$(realpath -e -- "$DEST_BASE") || fail "The destination folder is unavailable."
+        ;;
+    *) exit 0 ;;
+esac
+
+[[ -d "$DEST_BASE" ]] || fail "Select an existing destination folder."
+
+DEST="$DEST_BASE/$NAME"
+[[ ! -e "$DEST" && ! -L "$DEST" ]] || fail "A backup with this name already exists in the selected location."
+
+# -ef wykrywa także ten sam katalog wybrany przez drugi punkt montowania.
+AVAILABLE=$(df -PB1 -- "$DEST_BASE" | awk 'NR == 2 { print $4 }')
+[[ "$AVAILABLE" =~ ^[0-9]+$ ]] || fail "Could not check available disk space."
+FREE=$(numfmt --to=iec-i --suffix=B "$AVAILABLE")
+
+# Najpierw definiujemy funkcję escapującą znaki specjalne Pango
+escape_pango() {
+    local s="$1"
+    s=${s//&/&amp;}
+    s=${s//</&lt;}
+    s=${s//>/&gt;}
+    printf '%s' "$s"
+}
+
+SAFE_NAME=$(escape_pango "$NAME")
+SAFE_DEST=$(escape_pango "$DEST")
+
+MESSAGE="Backup: ${SAFE_NAME}"$'\n'
+MESSAGE+="Destination folder: ${SAFE_DEST}"$'\n'
+MESSAGE+="<b>Free space:</b> <span foreground=\"#2e7d32\"><b>${FREE}</b></span>"$'\n\n'
+MESSAGE+="<b>Make sure there is enough free space for the decompressed image.</b>"
+
+if [[ -n "$CRYPT_INPUT" ]]; then
+    MESSAGE+=$'\n'"The decompressed backup will be encrypted with the same password."
+fi
+
+yad --question --title="$TITLE" --center --width=700 --text="$MESSAGE" \
+    --button="Cancel:1" --button="Start:0" || exit 0
+
+STAGING=$(mktemp -d -- "$DEST_BASE/.grubzilla-incomplete.XXXXXXXX") ||
+    fail "Could not create a temporary folder at the destination."
+ACTIVE_DEST="$STAGING"
+EXCLUDES=(--exclude='/*-img.zst*' --exclude='/.GRUBZILLA_INCOMPLETE')
+for manifest in MD5SUMS SHA1SUMS SHA256SUMS SHA512SUMS B2SUMS; do
+    if [[ -f "$ACTIVE_BACKUP/$manifest" ]]; then
+        CHECKSUMS+=("$manifest")
+        EXCLUDES+=("--exclude=/$manifest")
+    fi
+done
+
+if [[ -n "$CRYPT_INPUT" ]]; then
+    mkdir -- "$RUN/output" || fail "Could not prepare the output mount point."
+    if ! gocryptfs -q -init -plaintextnames -passfile /dev/stdin "$STAGING" \
+            <<< "$PASSWORD" >"$RUN/gocryptfs.log" 2>&1 ||
+       ! gocryptfs -q -passfile /dev/stdin "$STAGING" "$RUN/output" \
+            <<< "$PASSWORD" >"$RUN/gocryptfs.log" 2>&1; then
+        fail "Could not set up the encrypted output folder."
+    fi
+    unset PASSWORD
+    CRYPT_OUTPUT="$RUN/output"
+    ACTIVE_DEST="$CRYPT_OUTPUT"
+    EXCLUDES+=(--exclude='/gocryptfs.conf' --exclude='/gocryptfs.info')
+fi
+
+# Otwórz FIFO w obie strony przed uruchomieniem YAD, aby start nie blokował procesu.
+mkfifo -- "$RUN/progress" || fail "Could not open the progress channel."
+exec {PROGRESS_FD}<>"$RUN/progress"
+yad --progress --title="$TITLE" --center --width=560 --no-markup --percentage=0 \
+    --auto-close --button="Cancel:1" < "$RUN/progress" &
+YAD_PID=$!
+
+progress() {
+    printf '# %s\n%s\n' "$2" "$1" >&"$PROGRESS_FD"
+}
+
+run_worker() {
+    local offset="$1" size="$2" label="$3" percent=0 sample
+    shift 3
+    : > "$RUN/percent"
+    : > "$RUN/error"
+    progress "$(( offset * 99 / TOTAL_SIZE ))" "$label"
+    setsid "$@" >"$RUN/stdout" 2>"$RUN/error" &
+    WORKER_PID=$!
+    while kill -0 "$WORKER_PID" 2>/dev/null; do
+        kill -0 "$YAD_PID" 2>/dev/null || { stop_worker; return 130; }
+        sample=$(tail -n 1 -- "$RUN/percent")
+        [[ ! "$sample" =~ ^[0-9]{1,3}$ ]] || percent=$(( 10#$sample ))
+        (( percent <= 100 )) || percent=100
+        progress "$(( (offset + size * percent / 100) * 99 / TOTAL_SIZE ))" "$label"
+        sleep 0.2
+    done
+    wait "$WORKER_PID"
+    local status=$?
+    WORKER_PID=""
+    kill -0 "$YAD_PID" 2>/dev/null || return 130
+    return "$status"
+}
+
+check_worker() {
+    local status="$1" message="$2"
+    (( status != 0 )) || return 0
+    close_progress
+    (( status != 130 )) || exit 0
+    if [[ -s "$RUN/error" ]]; then
+        message+=$'\n\n'
+        message+="$(tail -n 6 -- "$RUN/error")"
+    fi
+    fail "$message"
+}
+
+run_worker 0 0 "Copying Clonezilla metadata…" \
+    rsync -rlpt --no-perms "${EXCLUDES[@]}" -- "$ACTIVE_BACKUP/" "$ACTIVE_DEST/"
+check_worker "$?" "Could not copy the metadata."
+
+DONE_SIZE=0
+for image in "${IMAGES[@]}"; do
+    parts=()
+    for part in "${IMAGE_PARTS[@]}"; do
+        [[ "${part##*/}" != "$image" && "${part##*/}" != "$image".* ]] || parts+=("$part")
+    done
+    size=${IMAGE_SIZES[$image]}
+    run_worker "$DONE_SIZE" "$size" "Decompressing image: $image" \
+        bash -o pipefail -c '
+            size=$1 output=$2 progress_file=$3
+            shift 3
+            pv -n -s "$size" -- "$@" 2>"$progress_file" | zstd -q -d -c >"$output"
+        ' decompress "$size" "$ACTIVE_DEST/${image%.zst}.uncomp" "$RUN/percent" "${parts[@]}"
+    check_worker "$?" "Could not decompress image $image. Check available disk space and backup integrity."
+    DONE_SIZE=$(( DONE_SIZE + size ))
+done
+
+for manifest in "${CHECKSUMS[@]}"; do
+    run_worker "$TOTAL_SIZE" 0 "Recalculating checksums: $manifest" \
+        bash -o pipefail -c '
+            cd -- "$1" || exit 1
+            find . -type f ! -name MD5SUMS ! -name SHA1SUMS ! -name SHA256SUMS \
+                ! -name SHA512SUMS ! -name B2SUMS -print0 |
+                LC_ALL=C sort -z | xargs -0 -r "${2%s}" > "$3"
+        ' checksums "$ACTIVE_DEST" "${manifest,,}" "$manifest"
+    check_worker "$?" "Could not recalculate the checksums."
+done
+
+if [[ -n "$CRYPT_OUTPUT" ]]; then
+    if ! fusermount3 -u "$CRYPT_OUTPUT"; then
+        close_progress
+        fail "Could not close the encrypted output backup."
+    fi
+    CRYPT_OUTPUT=""
+    if [[ -f "$BACKUP/gocryptfs.info" ]]; then
+        cp -- "$BACKUP/gocryptfs.info" "$STAGING/gocryptfs.info" ||
+            { close_progress; fail "Could not save the Clonezilla gocryptfs marker."; }
+    fi
+fi
+
+run_worker "$TOTAL_SIZE" 0 "Saving the backup to disk…" sync -f -- "$STAGING"
+check_worker "$?" "Could not save the backup to disk."
+if ! chmod 755 -- "$STAGING" || ! mv -Tn -- "$STAGING" "$DEST" || [[ -e "$STAGING" ]]; then
+    close_progress
+    fail "Could not save the completed backup. Check whether the destination folder already exists."
+fi
+STAGING=""
+progress 100 "Done."
+wait "$YAD_PID" 2>/dev/null || true
+YAD_PID=""
+dialog --info "The backup was decompressed and saved to: $DEST."
+exit 0

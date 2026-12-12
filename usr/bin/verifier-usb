@@ -6,9 +6,13 @@
 
 # --- AUTOMATYCZNE PODNOSZENIE UPRAWNIEŃ ---
 if [[ $EUID -ne 0 ]]; then
-    # Sprawdzamy, czy mamy dostęp do pkexec
-    pkexec env DISPLAY=$DISPLAY XAUTHORITY=$XAUTHORITY "$0" "$@"
-    exit $?
+    exec pkexec env \
+        DISPLAY="${DISPLAY:-:0}" \
+        XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" \
+        WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
+        XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+        DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" \
+        "$(readlink -f -- "$0")" "$@"
 fi
 
 # ... reszta Twojego skryptu ...
@@ -18,7 +22,7 @@ MOUNT_ISO_DIR="/mnt/clonezilla_iso_temp"
 
 # --- Sprawdzenie ROOT ---
 if [[ $EUID -ne 0 ]]; then
-    zenity --error --title="Error" --text="Run the program as root (sudo)."
+    yad --center --width=480 --error --title="Error" --text="Run this program as root using sudo."
     exit 1
 fi
 
@@ -30,16 +34,16 @@ while true; do
          LISTA_USB=$(lsblk -dno NAME,SIZE,MODEL,TRAN | grep "usb" | awk '{printf "%s\n%s\n%s\n%s\n", $1, $2, $3, $4}')
         
         if [ -z "$LISTA_USB" ]; then
-            zenity --question --title="Verifier GrubZilla" \
-                --text="❌ The GrubZilla USB drive was not found.\n\nPlug it in and click ‘Yes’ to try again."
+            yad --center --width=480 --question --title="GrubZilla - Verify USB Drive" \
+                --text="❌ GrubZilla USB drive not found.\n\nConnect the drive and select Yes to retry."
             if [ $? -ne 0 ]; then exit 1; fi
             continue
         fi
 
-        WYBOR=$(echo "$LISTA_USB" | zenity --list \
-            --title="Verifier - USB selection" \
-            --text="Select a USB device for verification:" \
-            --column="Disk" --column="Size" --column="Model" --column="Type" \
+        WYBOR=$(echo "$LISTA_USB" | yad --center --width=480 --list \
+            --title="Verify USB Drive - Select a Drive" \
+            --text="Select the USB drive to verify:" \
+            --column="Drive" --column="Size" --column="Model" --column="Type" \
             --width=600 --height=300)
         
         if [ $? -ne 0 ] || [ -z "$WYBOR" ]; then exit 1; fi
@@ -52,7 +56,7 @@ done
 # --- Akcja ---
 mkdir -p "$MOUNT_ISO_DIR"
 if ! mount "$USB_ISO_PART" "$MOUNT_ISO_DIR"; then
-    zenity --error --text="The partition could not be mounted $USB_ISO_PART"
+    yad --center --width=480 --error --text="Could not mount partition $USB_ISO_PART"
     exit 1
 fi
 
@@ -60,12 +64,12 @@ UUID_USB=$(blkid -s UUID -o value "$USB_ISO_PART")
 
 # --- LOGIKA WERYFIKACJI ---
 if grep -q "ID_USB:$UUID_USB" "$GRUB_CUSTOM"; then
-    zenity --info --title="GrubZilla - OK" --width=350 \
-        --text="✅ The GRUB menu is now up to date for this USB drive.\nYou don't have to do anything"
+    yad --center --width=480 --info --title="GrubZilla - OK" --width=350 \
+        --text="✅ The GRUB menu is already up to date for this USB drive."
 else
     # Jeśli nie pasuje, pytamy o synchronizację
-    zenity --question --title="Synchronization required" \
-        --text="🔄 Another USB drive was detected, or there are no entries in GRUB.\n\nDo you want to sync the menu with this USB drive?"
+    yad --center --width=480 --question --title="Synchronization Required" \
+        --text="🔄 A different USB drive was detected, or its GRUB entries are missing.\n\nUpdate the GRUB menu to match this drive?"
     
     if [ $? -eq 0 ]; then
         if [ -f "$MOUNT_ISO_DIR/grubzilla_full_config.txt" ]; then
@@ -73,17 +77,17 @@ else
             echo "20"; echo "# Deleting old entries..."
             sed -i '/### GRUBZILLA START ###/,/### GRUBZILLA KONIEC ###/d' "$GRUB_CUSTOM"
             
-            echo "50"; echo "# Copying the new configuration from USB..."
+            echo "50"; echo "# Copying the new configuration from the USB drive..."
             cat "$MOUNT_ISO_DIR/grubzilla_full_config.txt" >> "$GRUB_CUSTOM"
             
             echo "80"; echo "# Updating the GRUB menu..."
             update-grub &>/dev/null
-            echo "100"; echo "# All done!"
-            ) | zenity --progress --title="Synchronisation" --text="Updating..." --auto-close
+            echo "100"; echo "# Done!"
+            ) | yad --center --width=480 --progress --title="Synchronization" --text="Updating..." --auto-close
             
-            zenity --info --text="✅ The GRUB menu has been updated for this specific USB drive."
+            yad --center --width=480 --info --text="✅ The GRUB menu was updated for this USB drive."
         else
-            zenity --error --text="❌ ERROR: The file “grubzilla_full_config.txt” is missing from this USB drive.\n\nFirst, use the option 'Updater-Grub'."
+            yad --center --width=480 --error --text="❌ File 'grubzilla_full_config.txt' is missing from this USB drive.\n\nRun 'Update GRUB' first."
         fi
     fi
 fi

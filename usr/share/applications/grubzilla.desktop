@@ -2,7 +2,7 @@
 Version=1.0
 Name=GrubZilla (Menu)
 Name[pl_PL]=GrubZilla (Menu)
-Comment=Creates and manages system backups
+Comment=Create and manage system backups
 Exec=/usr/bin/grubzilla-menu
 Icon=grubzilla
 Terminal=false
@@ -11,12 +11,12 @@ Categories=System;Utility;
 Actions=UpdaterGRUB;RemoverGRUB;
 
 [Desktop Action UpdaterGRUB]
-Name=Updater-GRUB
+Name=Update GRUB
 Exec=/usr/bin/updater-GRUB  
 Icon=updater
 
 [Desktop Action RemoverGRUB]
-Name=Remover-GRUB
+Name=Remove GRUB Entries
 Exec=/usr/bin/remover-GRUB      
 Icon=remover
 

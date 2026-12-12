@@ -15,7 +15,9 @@ ICO_REFRESH="$PATH_ICO/updater.png"
 ICO_CLEAR="$PATH_ICO/remover.png"
 ICO_SEARCH="$PATH_ICO/verifier.png"
 ICO_PICK="$PATH_ICO/backup-selection.png"
+ICO_RECOVERY="$PATH_ICO/loupe.png"
 ICO_CRYPT="$PATH_ICO/security-high.png"
+ICO_COMP="$PATH_ICO/compress.png"
 ICO_HELP="$PATH_ICO/help.png"
 
 [ ! -f "$ICO_MAIN" ] && ICO_MAIN="system-run"
@@ -23,26 +25,30 @@ ICO_HELP="$PATH_ICO/help.png"
 [ ! -f "$ICO_CLEAR" ] && ICO_CLEAR="edit-clear"
 [ ! -f "$ICO_SEARCH" ] && ICO_SEARCH="zoom-search"
 [ ! -f "$ICO_PICK" ] && ICO_PICK="backup-selection"
+[ ! -f "$ICO_RECOVERY" ] && ICO_RECOVERY="folder-open"
 [ ! -f "$ICO_CRYPT" ] && ICO_CRYPT="security-high"
+[ ! -f "$ICO_COMP" ] && ICO_COMP="package-x-generic"
 [ ! -f "$ICO_HELP" ] && ICO_HELP="help-browser"
 
 # 3. Zbudowanie elementów listy w bezpiecznej tablicy
 ELEMENTS=(
-    "$ICO_MAIN" "<span size='large' weight='bold'>GrubZilla</span>" "<span size='medium'>Format USB / Name the system / Update GRUB, etc.</span>"
-    "$ICO_REFRESH" "<span size='large' weight='bold'>Updater GRUB</span>" "<span size='medium'>Add configurations for all OS/Linux systems from USB to GRUB</span>"
-    "$ICO_CLEAR" "<span size='large' weight='bold'>Remover GRUB</span>" "<span size='medium'>Delete all entries from the GRUB menu (prog. GrubZilla)</span>"
-    "$ICO_SEARCH" "<span size='large' weight='bold'>Verifier USB</span>" "<span size='medium'>Verify that the USB drive is compatible (UUID) with the GRUB configuration</span>"
+    "$ICO_MAIN" "<span size='large' weight='bold'>GrubZilla</span>" "<span size='medium'>Format a USB drive, name the system, update GRUB, etc.</span>"
+    "$ICO_REFRESH" "<span size='large' weight='bold'>Updater GRUB</span>" "<span size='medium'>Add GRUB entries for all systems configured on the USB drive</span>"
+    "$ICO_CLEAR" "<span size='large' weight='bold'>Remover GRUB</span>" "<span size='medium'>Remove all GrubZilla entries from the GRUB menu</span>"
+    "$ICO_SEARCH" "<span size='large' weight='bold'>Verifier USB</span>" "<span size='medium'>Check whether the USB drive UUID matches the GRUB configuration</span>"
     "$ICO_PICK" "<span size='large' weight='bold'>Backup selection</span>" "<span size='medium'>Select a specific image from the USB drive and add an entry to the GRUB menu</span>"
-    "$ICO_CRYPT" "<span size='large' weight='bold'>Encryption</span>" "<span size='medium'>Enable/Disable encryption and set automated password</span>"
+    "$ICO_RECOVERY" "<span size='large' weight='bold'>File Recovery</span>" "<span size='medium'>Browse a Clonezilla backup and copy individual files</span>"
+    "$ICO_CRYPT" "<span size='large' weight='bold'>Encryption</span>" "<span size='medium'>Turn encryption on or off and choose how to enter the password</span>"
+    "$ICO_COMP" "<span size='large' weight='bold'>Compression</span>" "<span size='medium'>Turn backup compression on or off, or decompress an existing backup</span>"
     "$ICO_HELP" "<span size='large' weight='bold'>User manual</span>" "<span size='medium'>Open documentation in your browser (PDF)</span>"
 )
 
 # 4. Wyświetlanie listy
 WYBOR=$(yad --list --title="GrubZilla - Control Panel" \
     --window-icon="$MAIN_ICON" \
-    --width=1150 --height=620 --center --fixed \
+    --width=1150 --height=720 --center --fixed \
     --image-column=1 \
-    --text="<span size='x-large' weight='bold' color='#2e7d32'>Welcome to GrubZilla!</span>\n<span size='large'>Select a task to complete:</span>" \
+    --text="<span size='x-large' weight='bold' color='#2e7d32'>Welcome to GrubZilla!</span>\n<span size='large'>Choose a task:</span>" \
     --text-align=center \
     --column="":IMG --column="Task":TEXT --column="Description":TEXT \
     --print-column=2 --no-headers --separator="" --ellipsize=NONE --expand-column=3 \
@@ -54,8 +60,37 @@ case "$WYBOR" in
     *"Updater GRUB"*) /usr/bin/updater-GRUB ;;
     *"Remover GRUB"*) /usr/bin/remover-GRUB ;;
     *"Verifier USB"*) /usr/bin/verifier-usb ;;
-    *"Backup selection"*) /usr/bin/grubzilla-select ;;
+    *"Backup selection"*) /usr/bin/grubzilla-wybor ;;
+    *"File Recovery"*)
+        if [[ "$EUID" -eq 0 ]]; then
+            RECOVERY_UID="${PKEXEC_UID:-${SUDO_UID:-}}"
+            RECOVERY_USER=""
+            if [[ -n "$RECOVERY_UID" ]]; then
+                RECOVERY_USER=$(getent passwd "$RECOVERY_UID" | cut -d: -f1)
+            fi
+            if [[ -z "$RECOVERY_USER" && -n "${SUDO_USER:-}" ]]; then
+                RECOVERY_USER="$SUDO_USER"
+            fi
+            if [[ -z "$RECOVERY_USER" ]]; then
+                RECOVERY_USER=$(logname 2>/dev/null || true)
+            fi
+            if [[ -z "$RECOVERY_USER" ]]; then
+                yad --error --title="GrubZilla" \
+                    --text="Could not identify the desktop session user."
+                exit 1
+            fi
+            RECOVERY_HOME=$(getent passwd "$RECOVERY_USER" | cut -d: -f6)
+             exec sudo -u "$RECOVERY_USER" -- env \
+                DISPLAY="${DISPLAY:-:0}" \
+                XAUTHORITY="${XAUTHORITY:-$RECOVERY_HOME/.Xauthority}" \
+                DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" \
+                /usr/bin/grubzilla-file-recovery
+        else
+             exec /usr/bin/grubzilla-file-recovery
+        fi
+        ;;
     *"Encryption"*) /usr/bin/grubzilla-crypt ;;
+    *"Compression"*) /usr/bin/grubzilla-compression ;;
     *"User manual"*) xdg-open /usr/share/doc/grubzilla/grubzilla.pdf ;;
     *) exit 0 ;;
 esac

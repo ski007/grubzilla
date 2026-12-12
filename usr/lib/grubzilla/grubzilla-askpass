@@ -1,0 +1,11 @@
+#!/bin/bash
+exec yad --entry \
+    --title="GrubZilla - Authentication" \
+    --text="Enter the administrator password:" \
+    --entry-label="Password:" \
+    --hide-text \
+    --width=430 \
+    --height=70 \
+    --center \
+    --fixed
+

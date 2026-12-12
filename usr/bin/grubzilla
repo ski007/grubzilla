@@ -13,7 +13,7 @@ ISO_FILENAME="clonezilla.iso"
 MOUNT_DIR="/mnt/clonezilla_data"
 GRUB_CUSTOM="/etc/grub.d/40_custom"
 MOUNT_ISO="/mnt/clonezilla_iso"
-SOURCE_SKRYPTY="/usr/share/grubzilla/grubzilla-scripts"
+SOURCE_SKRYPTY="/usr/share/grubzilla/grubzilla-skrypty"
 
 # --- Funkcja wykrywania Windows ---
 detect_windows() {
@@ -42,7 +42,7 @@ SYS_UUID=$(blkid -s UUID -o value "$SYS_PART")
 [ -z "$SYS_UUID" ] && SYS_UUID=$(lsblk -no UUID "$SYS_PART" | head -n1)
 
 if [ -z "$SYS_UUID" ]; then
-    zenity --error --title="Critical error" --text="The Linux UUID could not be retrieved."
+    zenity --error --title="Critical error" --text="Could not read the Linux partition UUID."
     exit 1
 fi
 
@@ -54,13 +54,13 @@ SUFFIX=$(echo "$SYS_UUID" | cut -c1-4)
 while true; do
     LISTA_USB=$(lsblk -dno NAME,SIZE,MODEL,TRAN | grep "usb" | awk '{printf "%s\n%s\n%s\n%s\n", $1, $2, $3, $4}')
     if [ -z "$LISTA_USB" ]; then
-        zenity --question --title="GrubZilla" --width=400 --text="❌ No USB device detected. Please connect one and click Yes." || exit 1
+        zenity --question --title="GrubZilla" --width=400 --text="❌ No USB drive detected. Connect a drive and select Yes to retry." || exit 1
         continue
     fi
     WYBOR=$(echo "$LISTA_USB" | zenity --list \
-    --text="Please select the USB drive you want to format:" \
-    --title="GrubZilla - USB selection" \
-    --column="Disk" \
+    --text="Select the USB drive to format:" \
+    --title="Select a USB Drive" \
+    --column="Drive" \
     --column="Size" \
     --column="Model" \
     --column="Type" \
@@ -71,38 +71,52 @@ while true; do
     break
 done
 
-OS_GRUB_NAME=$(zenity --entry --title="The name of the Linux system" --width=450 --text="Enter a name for Linux in the menu:" --entry-text="Linux")
+OS_GRUB_NAME=$(zenity --entry --title="Linux Menu Label" --width=450 --text="Enter a name for this Linux system in the GRUB menu:" --entry-text="Linux")
 [ -z "$OS_GRUB_NAME" ] && exit 1
 
-zenity --warning --title="WARNING" --text="Formatting $USB_PATH! Should I continue?" --width=500 || exit 1
+zenity --question \
+  --title="WARNING" \
+  --icon-name="dialog-warning" \
+  --text="<span size='xx-large' foreground='#D32F2F'><b>WARNING: THIS CANNOT BE UNDONE</b></span>\n\nThe following device will be formatted:\n<span size='large' background='#FFF59D' foreground='black'><b>  $USB_PATH  </b></span>\n\nAll data on this drive will be <b>permanently erased</b>.\nAre you sure you want to continue?" \
+  --ok-label="Yes, Format Drive" \
+  --cancel-label="Cancel" \
+  --width=550 || exit 1
 
+# --- Ustalenie nazewnictwa partycji (sdb1 vs nvme0n1p1 / mmcblk0p1) ---
+if [[ "$USB_PATH" =~ [0-9]$ ]]; then
+    PART1="${USB_PATH}p1"
+    PART2="${USB_PATH}p2"
+else
+    PART1="${USB_PATH}1"
+    PART2="${USB_PATH}2"
+fi
 # --- Proces przygotowania dysku ---
 (
-echo "10"; echo "# Cleaning and partitioning..."
-umount ${USB_PATH}?* &>/dev/null
+echo "10"; echo "# Wiping and partitioning the drive..."
+umount ${USB_PATH}* &>/dev/null
 wipefs -af "$USB_PATH" &>/dev/null
 sgdisk --zap-all "$USB_PATH" &>/dev/null
 sgdisk --new=1:0:+2G --change-name=1:'CLONEZILLA' "$USB_PATH" &>/dev/null
 sgdisk --new=2:0:0 --change-name=2:'CLONEZILLA_DATA' "$USB_PATH" &>/dev/null
 partprobe "$USB_PATH" && sleep 2
 
-echo "60"; echo "# Formatting the partition..."
-mkfs.vfat -F 32 -n "CLONEZILLA" "${USB_PATH}1" &>/dev/null
-mkfs.ext4 -F -L "CLONEZILLA_DATA" "${USB_PATH}2" &>/dev/null
-echo "100"; echo "# All done!"
-) | zenity --progress --title="GrubZilla" --auto-close
+echo "60"; echo "# Formatting partitions..."
+mkfs.vfat -F 32 -n "CLONEZILLA" "$PART1" &>/dev/null
+mkfs.ext4 -F -L "CLONEZILLA_DATA" "$PART2" &>/dev/null
+echo "100"; echo "# Done!"
+) | zenity --progress --title="GrubZilla" --no-cancel --auto-close
 
-UUID_ISO=$(blkid -s UUID -o value "${USB_PATH}1")
-UUID_DATA=$(blkid -s UUID -o value "${USB_PATH}2")
+UUID_ISO=$(blkid -s UUID -o value "$PART1")
+UUID_DATA=$(blkid -s UUID -o value "$PART2")
 
 # --- Kopiowanie skryptów i konfiguracja ---
 mkdir -p "$MOUNT_DIR"
-mount "${USB_PATH}2" "$MOUNT_DIR"
+mount "$PART2" "$MOUNT_DIR"
 
 # 1. Kopiowanie zasobów z paczki .deb
 if [ -d "$SOURCE_SKRYPTY" ]; then
     cp -r "$SOURCE_SKRYPTY" "$MOUNT_DIR/"
-    chmod -R 777 "$MOUNT_DIR/grubzilla-scripts"
+    chmod -R 777 "$MOUNT_DIR/grubzilla-skrypty"
 fi
 
 # 2. Skrypty Linux
@@ -117,7 +131,7 @@ DEV_PATH=\$(blkid -U $SYS_UUID)
 SYS_DEV=\$(basename "\$DEV_PATH")
 
 if [ -z "\$SYS_DEV" ]; then
-    echo "BŁĄD: Nie znaleziono partycji o UUID: $SYS_UUID"
+    echo "ERROR: No partition found with UUID: $SYS_UUID"
     exit 1
 fi
 
@@ -137,7 +151,14 @@ if [ -f "\$CONF" ]; then
 fi
 
 # 3. Wywołanie Clonezilli
-/usr/sbin/ocs-sr -nogui -q2 -j2 -z9p -i 0 -sfsck "\${ENC_ARGS[@]}" -p poweroff saveparts "${OS_NAME}_${SUFFIX}-\$(date +%F-%H%M)" "\$SYS_DEV"
+# Odczyt bieżącego ustawienia kompresji z partycji danych
+COMP_ARGS=("-z9p")
+COMP_CONF="/home/partimag/.grubzilla_compression.conf"
+if [ -f "\$COMP_CONF" ] && grep -qx 'STATUS="off"' "\$COMP_CONF"; then
+    COMP_ARGS=("-z0")
+fi
+
+/usr/sbin/ocs-sr -nogui -q2 -j2 "\${COMP_ARGS[@]}" -i 0 -sfsck "\${ENC_ARGS[@]}" -p poweroff saveparts "${OS_NAME}_${SUFFIX}-\$(date +%F-%H%M)" "\$SYS_DEV"
 EXIT_CODE=\$?
 
 # 4. Bezpieczne sprzątanie
@@ -167,7 +188,7 @@ DEV_PATH=\$(blkid -U $SYS_UUID)
 SYS_DEV=\$(basename "\$DEV_PATH")
 
 if [ -z "\$LATEST" ] || [ -z "\$SYS_DEV" ]; then
-    echo "BŁĄD: Brak obrazu do przywrócenia lub nie znaleziono dysku!"
+    echo "ERROR: No backup image to restore or drive not found."
     exit 1
 fi
 
@@ -219,7 +240,7 @@ DEV_PATH=\$(blkid -U $WIN_UUID)
 W_DEV=\$(basename "\$DEV_PATH")
 
 if [ -z "\$W_DEV" ]; then
-    echo "BŁĄD: Nie znaleziono partycji Windows o UUID: $WIN_UUID"
+    echo "ERROR: No Windows partition found with UUID: $WIN_UUID"
     exit 1
 fi
 
@@ -237,7 +258,14 @@ if [ -f "\$CONF" ]; then
     fi
 fi
 
-/usr/sbin/ocs-sr -nogui -q2 -j2 -z9p -i 0 -sfsck "\${ENC_ARGS[@]}" -p poweroff saveparts "Windows_Backup-\$(date +%F-%H%M)" "\$W_DEV"
+# Odczyt bieżącego ustawienia kompresji z partycji danych
+COMP_ARGS=("-z9p")
+COMP_CONF="/home/partimag/.grubzilla_compression.conf"
+if [ -f "\$COMP_CONF" ] && grep -qx 'STATUS="off"' "\$COMP_CONF"; then
+    COMP_ARGS=("-z0")
+fi
+
+/usr/sbin/ocs-sr -nogui -q2 -j2 "\${COMP_ARGS[@]}" -i 0 -sfsck "\${ENC_ARGS[@]}" -p poweroff saveparts "Windows_Backup-\$(date +%F-%H%M)" "\$W_DEV"
 EXIT_CODE=\$?
 
 # 4. Bezpieczne sprzątanie
@@ -266,7 +294,7 @@ DEV_PATH=\$(blkid -U $WIN_UUID)
 W_DEV=\$(basename "\$DEV_PATH")
 
 if [ -z "\$LATEST_W" ] || [ -z "\$W_DEV" ]; then
-    echo "BŁĄD: Brak obrazu Windows do przywrócenia lub nie znaleziono dysku!"
+    echo "ERROR: No Windows backup image to restore or drive not found."
     exit 1
 fi
 
@@ -313,19 +341,19 @@ umount "$MOUNT_DIR"
 
 # --- Generowanie plików Menu na USB i aktualizacja GRUB ---
 mkdir -p "$MOUNT_ISO"
-mount "${USB_PATH}1" "$MOUNT_ISO"
+mount "$PART1" "$MOUNT_ISO"
 MAIN_MENU_FILE="1_${OS_NAME}_${SUFFIX}_grub_menu.txt"
 
 # Budowanie zawartości menu
 cat <<EOF > "$MOUNT_ISO/$MAIN_MENU_FILE"
-menuentry "CloneZilla - System Backup $OS_GRUB_NAME" {
+menuentry "CloneZilla - Back Up $OS_GRUB_NAME" {
     search --no-floppy --set=iso_dev --fs-uuid $UUID_ISO
     set iso_path="/$ISO_FILENAME"
     loopback loop (\$iso_dev)\$iso_path
     linux (loop)/live/vmlinuz boot=live locales=en_US.UTF-8 keyboard-layouts=us ocs_lang="en_US.UTF-8" ocs_keymap="us" config edd=on nomodeset components union=overlay username=user hostname=debian noswap ocs_live_batch="yes" findiso=\$iso_path ocs_prerun="sudo mkdir -p /home/partimag && sudo mount UUID=$UUID_DATA /home/partimag" ocs_live_run="bash /home/partimag/$CLONE_L_B" toram=filesystem.squashfs
     initrd (loop)/live/initrd.img
 }
-menuentry "CloneZilla - System Restore $OS_GRUB_NAME" {
+menuentry "CloneZilla - Restore $OS_GRUB_NAME" {
     search --no-floppy --set=iso_dev --fs-uuid $UUID_ISO
     set iso_path="/$ISO_FILENAME"
     loopback loop (\$iso_dev)\$iso_path
@@ -336,14 +364,14 @@ EOF
 
 if [ -n "$WIN_UUID" ]; then
 cat <<EOF >> "$MOUNT_ISO/$MAIN_MENU_FILE"
-menuentry "CloneZilla - Backup OS WINDOWS" {
+menuentry "CloneZilla - Back Up Windows" {
     search --no-floppy --set=iso_dev --fs-uuid $UUID_ISO
     set iso_path="/$ISO_FILENAME"
     loopback loop (\$iso_dev)\$iso_path
     linux (loop)/live/vmlinuz boot=live locales=en_US.UTF-8 keyboard-layouts=us ocs_lang="en_US.UTF-8" ocs_keymap="us" config edd=on nomodeset components union=overlay username=user hostname=debian noswap ocs_live_batch="yes" findiso=\$iso_path ocs_prerun="sudo mkdir -p /home/partimag && sudo mount UUID=$UUID_DATA /home/partimag" ocs_live_run="bash /home/partimag/win_backup.sh" toram=filesystem.squashfs
     initrd (loop)/live/initrd.img
 }
-menuentry "CloneZilla - Restore OS WINDOWS" {
+menuentry "CloneZilla - Restore Windows" {
     search --no-floppy --set=iso_dev --fs-uuid $UUID_ISO
     set iso_path="/$ISO_FILENAME"
     loopback loop (\$iso_dev)\$iso_path
@@ -376,10 +404,10 @@ sed -i '/### GRUBZILLA START ###/,/### GRUBZILLA KONIEC ###/d' "$GRUB_CUSTOM"
 } >> "$GRUB_CUSTOM"
 echo "80"; echo "# update-grub..."
 update-grub &>/dev/null
-echo "100"; echo "# Success!"
-) | zenity --progress --title="Finalization" --auto-close
+echo "100"; echo "# Done!"
+) | zenity --progress --title="Finishing Setup" --auto-close
 
 umount "$MOUNT_ISO" && rmdir "$MOUNT_ISO" && rmdir "$MOUNT_DIR" 2>/dev/null
 
-zenity --info --title="Done" --text="GrubZilla has been configured.\nWindows Support: $([ -n "$WIN_UUID" ] && echo "YES" || echo "NO (not detected)")"
+zenity --info --title="Done" --text="GrubZilla setup is complete.\nWindows support: $([ -n "$WIN_UUID" ] && echo "Yes" || echo "No (Windows was not detected)")"
 exit 0

@@ -37,11 +37,11 @@ Initializing a drive with GrubZilla **completely formats the selected target dev
 3. Select the primary **GrubZilla** option from the control panel to initialize the USB drive:
 
    * Select your target drive from the list (e.g., `sdb`, `sdc`).
-    
+   
  <p align="center">
   <img src="img/image-20261101113449050.png" alt="image-20261101113449050" width="300" />
 </p>
-   
+
    * Enter a descriptive name for your Linux system to display in the GRUB boot menu.
 
      
@@ -49,7 +49,7 @@ Initializing a drive with GrubZilla **completely formats the selected target dev
   <img src="img/image-20261101113522646.png" alt="image-20261101113522646" width="300" />
 </p>
 
-     
+​     
 
 4. After formatting finishes, download the official **[Clonezilla Live ISO](https://clonezilla.org/downloads.php)**.
 
@@ -121,7 +121,7 @@ GrubZilla automatically detects existing Windows NTFS installations (verifying p
 <p align="center">
   <img src="img/4.png" alt="4.png" width="300" />
 </p>
-  
+
 - **Manual Override:** Selecting `CloneZilla - Standard TUI (EN)` from the boot menu drops into Clonezilla's native interface for unrestricted manual operations.
 
 ## 6. Backup Encryption (gocryptfs)
@@ -132,36 +132,55 @@ GrubZilla integrates on-the-fly encryption utilizing modern `gocryptfs` containe
   <img src="img/image-20261101113901337.png" alt="image-20261101113901337" width="350" />
 </p>
 
-- **Safe Mode (Manual):** Encrypts the backup while requiring manual password entry directly in the Clonezilla terminal during backup and restore phases. This setting **persists permanently** across reboots until manually disabled in GrubZilla settings.
+- **Mode: Manual** (Manually in the terminal) Encrypts the backup while requiring manual password entry directly in the Clonezilla terminal during backup and restore phases. This setting **persists permanently** across reboots until manually disabled in GrubZilla settings.
 
-- **Full Auto Mode (Unattended):** Configured by specifying an encryption password beforehand inside the GrubZilla interface. Enables completely silent, unattended execution without user intervention at boot.
+- **Mode: Automatic** (Unsupervised / for convenience): Configured by specifying an encryption password beforehand inside the GrubZilla interface. Enables completely silent, unattended execution without user intervention at boot.
 
   *Security Precaution:* The temporary configuration containing the active passphrase is **permanently destroyed via `shred`** immediately upon completion of the imaging run.
   
   
 
-<img src="img/image-20261101113943585.png" alt="image-20261101113943585" width="350" />&emsp;&emsp;<img src="img/image-20261101114010809.png" alt="image-20261101114010809" width="270" />
+
+
+<img src="./img/image-20261101114010809.png" alt="image-20261101114010809" style="zoom:50%;" />
 
 
 
 
+## 7. Managing multiple disks
+
+If your USB drive becomes full and you do not wish to delete the saved backups, simply connect an additional USB storage device, follow all the steps described in this tutorial/guide, and alternate between the drives using the following option:
+
+- Launch the tool **Remover** **GRUB**, to remove old entries from the local GRUB boot configuration without uninstalling the program's core packages.
+- Run the **Verifier** **USB** program to detect device incompatibilities and automatically synchronize UUID configurations when switching between multiple backup drives.
 
 
-## 7. Storage Maintenance & Multi-Drive Management
 
-If one USB drive becomes full and you do not want to delete older backups:
+### **8. Recovering files from backups**
 
-- Run **Remover GRUB** to prune old entries from the local boot configuration without uninstalling core packages.
-- Use another USB drive,
-- Repeat all steps from this tutorial,
-- Connect the USB drive with the new configuration,and 
-- Run **Verifier USB** to detect device mismatches and sync UUID configurations automatically when alternating between multiple backup drives.
+**GrubZilla** also includes an option to browse and recover files from system backups (though this is limited to uncompressed CloneZilla images, which may be encrypted using gocryptfs). We have the option to choose a path: **USB** / **another location**. The files are read-only; you may copy them to your own drive, but you cannot modify the content of the copies (for security reasons). If the backup was encrypted, we must also provide the password.
 
-  If executing management scripts directly in a terminal, verify execution permissions:
+<img src="./img/Zrzut ekranu z 2026-12-11 18-21-59.png" alt="Zrzut ekranu z 2026-12-11 18-21-59" style="zoom:50%;" />
 
-  ```
-  sudo chmod +x /usr/share/grubzilla/grubzilla-scripts/updater_GRUB.sh
-  ```
+###  **9.  Backup compression / decompression** 
+
+Since **GrubZilla** has compression (-z9p) enabled by default to save disk space, an option labeled "**Compression**" has been added to the menu - specifically to address the aforementioned need **for file recovery** - offering two choices:
+
+**1** - enable / disable -  backup compression 
+
+**2** – Decompress an existing backup 
+
+Here, you can choose the destination path for saving the decompressed image; note that when using a USB drive, all copies are saved to a partition named CLONEZILLA_DATA, within a folder called : **DECOMPRESSED**.
+
+<img src="./img/Zrzut ekranu z 2026-12-06 16-52-41.png" alt="Zrzut ekranu z 2026-12-06 16-52-41" style="zoom: 50%;" />
+
+**Other:**
+
+If administrative scripts are run directly in the terminal, you should check the permissions required to execute them, for example:
+
+```
+sudo chmod +x /usr/share/grubzilla/grubzilla-scripts/updater_GRUB.sh
+```
 
 > **FINAL BOOT REQUIREMENT**
 >

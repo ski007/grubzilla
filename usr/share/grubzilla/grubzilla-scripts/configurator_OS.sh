@@ -12,7 +12,7 @@ fi
 # --- OD TEGO MOMENTU JESTEŚMY ROOTEM ---
 
 if ! command -v zenity >/dev/null; then
-    echo "Error: 'zenity' is not installed. Please install it: sudo apt install zenity"
+    echo "Error: Zenity is not installed. To install it, run: sudo apt install zenity"
     read -p "Press Enter to close..."
     exit 1
 fi
@@ -22,7 +22,7 @@ USB_DATA_PART=$(blkid -L "CLONEZILLA_DATA")
 MOUNT_POINT=$(findmnt -n -o TARGET "$USB_DATA_PART")
 
 if [ -z "$MOUNT_POINT" ]; then
-    zenity --error --title="Error" --text="The USB stick with the CLONEZILLA_DATA partition could not be found.\n\nMake sure the USB stick is connected and recognised."
+    zenity --error --title="Error" --text="No USB drive with a CLONEZILLA_DATA partition was found.\n\nMake sure the drive is connected and mounted."
     exit 1
 fi
 
@@ -36,7 +36,7 @@ fi
 
 if [ -z "$SYS_UUID" ]; then
     zenity --error --title="Critical error" \
-        --text="The UUID of the system partition could not be retrieved.\n\nYou may be running a script on the Live system that isn't installed on the disk yet."
+        --text="Could not read the system partition UUID.\n\nYou may be running this script from a live system that has not been installed to disk."
     exit 1
 fi
 
@@ -45,7 +45,7 @@ SUFFIX=$(echo "$SYS_UUID" | cut -c1-4)
 
 # --- Graficzne pytanie o nazwę systemu ---
 OS_GRUB_NAME=$(zenity --entry \
-    --title="Configurator GrubZilla" \
+    --title="GrubZilla - System Setup" \
     --text="Enter a name for this system:" \
     --entry-text="$OS_NAME ($SUFFIX)")
 
@@ -58,7 +58,7 @@ UUID_DATA=$(blkid -s UUID -o value "$USB_DATA_PART")
 
 # --- Generowanie plików (Pasek postępu) ---
 (
-echo "10"; echo "# Creating operational scripts..."
+echo "10"; echo "# Creating backup and restore scripts..."
 
 # Skrypt Backup
 cat <<EOF > "$MOUNT_POINT/clone_${OS_NAME}_${SUFFIX}.sh"
@@ -69,7 +69,7 @@ DEV_PATH=\$(blkid -U $SYS_UUID)
 SYS_DEV=\$(basename "\$DEV_PATH")
 
 if [ -z "\$SYS_DEV" ]; then
-    echo "BŁĄD: Nie znaleziono partycji o UUID: $SYS_UUID"
+    echo "ERROR: No partition found with UUID: $SYS_UUID"
     exit 1
 fi
 
@@ -89,7 +89,14 @@ if [ -f "\$CONF" ]; then
 fi
 
 # 3. Wywołanie Clonezilli
-/usr/sbin/ocs-sr -nogui -q2 -j2 -z9p -i 0 -sfsck "\${ENC_ARGS[@]}" -p poweroff saveparts "${OS_NAME}_${SUFFIX}-\$(date +%F-%H%M)" "\$SYS_DEV"
+# Odczyt bieżącego ustawienia kompresji z partycji danych
+COMP_ARGS=("-z9p")
+COMP_CONF="/home/partimag/.grubzilla_compression.conf"
+if [ -f "\$COMP_CONF" ] && grep -qx 'STATUS="off"' "\$COMP_CONF"; then
+    COMP_ARGS=("-z0")
+fi
+
+/usr/sbin/ocs-sr -nogui -q2 -j2 "\${COMP_ARGS[@]}" -i 0 -sfsck "\${ENC_ARGS[@]}" -p poweroff saveparts "${OS_NAME}_${SUFFIX}-\$(date +%F-%H%M)" "\$SYS_DEV"
 EXIT_CODE=\$?
 
 # 4. Bezpieczne sprzątanie
@@ -120,7 +127,7 @@ DEV_PATH=\$(blkid -U $SYS_UUID)
 SYS_DEV=\$(basename "\$DEV_PATH")
 
 if [ -z "\$LATEST" ] || [ -z "\$SYS_DEV" ]; then
-    echo "BŁĄD: Brak obrazu do przywrócenia lub nie znaleziono dysku!"
+    echo "ERROR: No backup image to restore or drive not found."
     exit 1
 fi
 
@@ -194,8 +201,8 @@ EOF
 
 umount "$MOUNT_ISO"
 rmdir "$MOUNT_ISO"
-echo "100"; echo "# All done!"
-) | zenity --progress --title="Configurator GrubZilla" --text="Processing data..." --auto-close
+echo "100"; echo "# Done!"
+) | zenity --progress --title="GrubZilla - System Setup" --text="Applying system settings..." --auto-close
 
 # --- Finał ---
-zenity --info --title="Success!" --text="System Configuration <b>$OS_GRUB_NAME</b> was saved to a USB drive.\nNow run 'Updater Grub' in the main system to update the Grub menu."
+zenity --info --title="Success" --text="The configuration for <b>$OS_GRUB_NAME</b> was saved to the USB drive.\nRun 'Update GRUB' from your main system to update the boot menu."

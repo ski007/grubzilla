@@ -1,6 +1,6 @@
 #!/bin/bash
 # =================================================================
-# GrubZilla - Encryption & Password Manager (v1.1-1)
+# GrubZilla - Szyfrowanie i menedżer haseł (v1.1-2)
 # =================================================================
 
 if [[ $EUID -ne 0 ]]; then
@@ -14,8 +14,8 @@ MOUNT_DATA="/mnt/grubzilla_data_crypt_tmp"
 USB_DATA_PART=$(blkid -L "CLONEZILLA_DATA")
 
 if [ -z "$USB_DATA_PART" ]; then
-    zenity --error --title="GrubZilla - Encryption" \
-        --text="❌ The GrubZilla USB drive (CLONEZILLA_DATA) was not found.\nPlease plug it in and try again."
+    zenity --error --title="GrubZilla – Encryption" \
+        --text="❌ GrubZilla USB drive (CLONEZILLA_DATA) was not found.\nConnect the drive and try again."
     exit 1
 fi
 
@@ -31,7 +31,7 @@ cleanup() {
 
 # 2. Sprawdzenie bieżącego statusu
 CURRENT_STATUS="disabled"
-CURRENT_MODE="ask"
+CURRENT_MODE="safe"
 CURRENT_PASS=""
 
 if [ -f "$CONF_FILE" ]; then
@@ -41,17 +41,24 @@ if [ -f "$CONF_FILE" ]; then
     CURRENT_PASS="$PASS"
 fi
 
+# Mapowanie nazwy trybu wyłącznie do wyświetlenia w oknie dialogowym
+if [ "$CURRENT_MODE" = "auto" ]; then
+    DISPLAY_MODE="Automatic"
+else
+    DISPLAY_MODE="Manual"
+fi
+
 # 3. Logika menu w zależności od stanu
 if [ "$CURRENT_STATUS" = "enabled" ]; then
     # Szyfrowanie jest WŁĄCZONE - dajemy opcje zarządzania
     ACTION=$(zenity --list --radiolist \
-        --title="GrubZilla - Encryption Management" \
-        --text="<b>Encryption is currently: <span color='green'>ENABLED</span></b>\nCurrent mode: <b>$CURRENT_MODE</b>\n\nChoose an action:" \
+        --title="GrubZilla - Manage Encryption" \
+        --text="<b>Backup encryption is currently <span color='green'>ENABLED</span></b>\nCurrent mode: <b>$DISPLAY_MODE</b>\n\nChoose an action:" \
         --column="Select" --column="Action" --column="Description" \
-        TRUE "1" "Disable encryption completely" \
-        FALSE "2" "Change password / Switch to Full Auto mode" \
-        FALSE "3" "Switch to Safe mode (Manual passphrase entry in terminal)" \
-        --width=780 --height=320 --hide-column=2)
+        TRUE "1" "Turn off encryption" \
+        FALSE "2" "Set a new password or switch to automatic mode" \
+        FALSE "3" "Switch to manual password entry in the terminal" \
+        --width=860 --height=320 --hide-column=2)
 
     case "$ACTION" in
         "1")
@@ -60,12 +67,12 @@ if [ "$CURRENT_STATUS" = "enabled" ]; then
             sed -i 's/ -enc//g' "$MOUNT_DATA"/*.sh 2>/dev/null
             sed -i 's/ -penc "[^"]*"//g' "$MOUNT_DATA"/*.sh 2>/dev/null
             cleanup
-            zenity --info --title="GrubZilla" --text="✅ Encryption has been disabled.\nSubsequent backups will be unencrypted."
+            zenity --info --title="GrubZilla" --text="✅ Encryption is off.\nFuture backups will be unencrypted."
             exit 0
             ;;
         "2")
             NEW_PASS=$(zenity --password --title="GrubZilla - Password" \
-                --text="Enter password for automated backups:")
+                --text="Enter the password for automatic backups:")
             [ -z "$NEW_PASS" ] && { cleanup; exit 0; }
             
             echo "STATUS=\"enabled\"" > "$CONF_FILE"
@@ -74,17 +81,17 @@ if [ "$CURRENT_STATUS" = "enabled" ]; then
             chmod 600 "$CONF_FILE"
 
             cleanup
-            zenity --info --title="GrubZilla" --text="✅ Automatic mode configured with new password."
+            zenity --info --title="GrubZilla" --text="✅ Automatic mode is configured with the new password."
             exit 0
             ;;
         "3")
             echo "STATUS=\"enabled\"" > "$CONF_FILE"
-            echo "MODE=\"ask\"" >> "$CONF_FILE"
+            echo "MODE=\"safe\"" >> "$CONF_FILE"
             echo "PASS=\"\"" >> "$CONF_FILE"
             chmod 600 "$CONF_FILE"
 
             cleanup
-            zenity --info --title="GrubZilla" --text="✅ Safe mode enabled.\nClonezilla will prompt for passphrase in console."
+            zenity --info --title="GrubZilla" --text="✅ Manual mode is enabled.\nClonezilla will prompt for the password in the terminal."
             exit 0
             ;;
         *)
@@ -95,8 +102,8 @@ if [ "$CURRENT_STATUS" = "enabled" ]; then
 
 else
     # Szyfrowanie jest WYŁĄCZONE - pytamy czy włączyć
-    zenity --question --title="GrubZilla - Encryption" \
-        --text="<b>Image encryption is currently: <span color='red'>DISABLED</span></b>\n\nDo you want to enable encryption for future backups?" \
+    zenity --question --title="GrubZilla – Encryption" \
+        --text="<b>Backup encryption is currently <span color='red'>DISABLED</span></b>\n\nEnable encryption for future backups?" \
         --width=600
     
     if [ $? -ne 0 ]; then
@@ -104,24 +111,25 @@ else
         exit 0
     fi
 
-    # Wybór trybu
+       # Wybór trybu
     SEL_MODE=$(zenity --list --radiolist \
-        --title="GrubZilla - Select Encryption Mode" \
-        --text="Select how the password should be handled:" \
+        --title="GrubZilla – Choose an Encryption Mode" \
+        --text="Choose how to enter the password:" \
         --column="Select" --column="ID" --column="Mode" --column="Description" \
-        TRUE "auto" "Full Auto" "Password stored on USB (seamless backup/restore)" \
-        FALSE "ask" "Safe / Manual" "Clonezilla asks for password in terminal" \
-        --width=780 --height=280 --hide-column=2)
+        TRUE "automatyczny" "𝗔𝘂𝘁𝗼𝗺𝗮𝘁𝗶𝗰 / Unattended" "Store the password on the USB drive for unattended backups" \
+        FALSE "bezpieczny" "𝗠𝗮𝗻𝘂𝗮𝗹 / Password prompt" "Clonezilla prompts for the password in the terminal" \
+        --width=980 --height=280 --hide-column=2)
+
 
     [ -z "$SEL_MODE" ] && { cleanup; exit 0; }
 
-    if [ "$SEL_MODE" = "auto" ]; then
+    if [ "$SEL_MODE" = "automatyczny" ]; then
         PASS_1=$(zenity --password --title="GrubZilla - Enter Password")
         [ -z "$PASS_1" ] && { cleanup; exit 0; }
         
         PASS_2=$(zenity --password --title="GrubZilla - Confirm Password")
         if [ "$PASS_1" != "$PASS_2" ]; then
-            zenity --error --title="Error" --text="Passwords do not match!"
+            zenity --error --title="Error" --text="The passwords do not match."
             cleanup
             exit 1
         fi
@@ -131,14 +139,14 @@ else
         echo "PASS=\"$PASS_1\"" >> "$CONF_FILE"
         chmod 600 "$CONF_FILE"
         cleanup
-        zenity --info --title="GrubZilla" --text="✅ Encryption ENABLED in Full Auto mode."
+        zenity --info --title="GrubZilla" --text="✅ Encryption is enabled in automatic mode."
     else
         echo "STATUS=\"enabled\"" > "$CONF_FILE"
-        echo "MODE=\"ask\"" >> "$CONF_FILE"
+        echo "MODE=\"safe\"" >> "$CONF_FILE"
         echo "PASS=\"\"" >> "$CONF_FILE"
         chmod 600 "$CONF_FILE"
         cleanup
-        zenity --info --title="GrubZilla" --text="✅ Encryption ENABLED in Safe mode (Prompt on screen)."
+        zenity --info --title="GrubZilla" --text="✅ Encryption is enabled in manual mode. Clonezilla will prompt for the password in the terminal."
     fi
 fi
 

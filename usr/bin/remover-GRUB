@@ -4,26 +4,31 @@
 # =================================================================
 
 if [[ $EUID -ne 0 ]]; then
-    pkexec env DISPLAY=$DISPLAY XAUTHORITY=$XAUTHORITY "$0" "$@"
-    exit $?
+    exec pkexec env \
+        DISPLAY="${DISPLAY:-:0}" \
+        XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" \
+        WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
+        XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+        DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" \
+        "$(readlink -f -- "$0")" "$@"
 fi
 
 GRUB_FILE="/etc/grub.d/40_custom"
 
 # --- Sprawdzenie, czy plik istnieje ---
 if [ ! -f "$GRUB_FILE" ]; then
-    zenity --error --title="Error" --text="File $GRUB_FILE  does not exist."
+    yad --center --width=480 --error --title="Error" --text="File $GRUB_FILE does not exist."
     exit 1
 fi
 
 # --- Sprawdzenie, czy jest coś do roboty ---
 if ! grep -qE "### GRUBZILLA START ###|menuentry.*CloneZilla" "$GRUB_FILE"; then
-    zenity --info --title="GrubZilla" --text="No entries were found to delete. Your GRUB is clean."
+    yad --center --width=480 --info --title="GrubZilla" --text="No GrubZilla entries were found in the GRUB menu."
     exit 0
 fi
 
 # --- Potwierdzenie użytkownika ---
-zenity --question --title="Deleting entries" --text="Are you sure you want to remove all GrubZilla entries from the GRUB menu?\nA backup of the file will be created." --width=350 || exit 0
+yad --center --width=480 --question --title="Remove GRUB Entries" --text="Remove all GrubZilla entries from the GRUB menu?\nA backup of the configuration file will be created." --width=350 || exit 0
 
 # --- Wyznaczanie ścieżek PRZED blokiem postępu ---
 REAL_USER=$(logname 2>/dev/null || echo $USER)
@@ -34,25 +39,25 @@ BACKUP_PATH="$USER_HOME/40_custom_backup_$TIMESTAMP"
 
 # --- OPERACJE ---
 (
-echo "10"; echo "# I'm backing up to $USER_HOME..."
+echo "10"; echo "# Creating a backup in $USER_HOME..."
 cp "$GRUB_FILE" "$BACKUP_PATH"
 chown "$REAL_USER:$REAL_USER" "$BACKUP_PATH"
 
-echo "40"; echo "# Deleting entries from the system file..."
+echo "40"; echo "# Removing entries from the GRUB configuration..."
 # Tutaj dzieje się magia usuwania:
 sed -i '/### GRUBZILLA START ###/,/### GRUBZILLA KONIEC ###/d' "$GRUB_FILE"
 sed -i '/menuentry "CloneZilla/,/^}/d' "$GRUB_FILE"
 sed -i '/^$/N;/^\n$/D' "$GRUB_FILE"
 chmod 755 "$GRUB_FILE"
 
-echo "60"; echo "# Updating the GRUB menu (this will take a moment)..."
+echo "60"; echo "# Updating the GRUB menu. This may take a moment..."
 update-grub > /dev/null 2>&1
 
-echo "100"; echo "# All operations completed!"
-) | zenity --progress --title="Remover GrubZilla" --text="Preparing..." --auto-close --pulsate
+echo "100"; echo "# All operations completed."
+) | yad --center --width=480 --progress --title="GrubZilla - Remove GRUB Entries" --text="Preparing..." --auto-close --pulsate
 
 # --- FINAŁ ---
-zenity --info --title="Success" \
---text="Cleaning complete!\n\nA backup of your old file:\n<b>$BACKUP_PATH</b>" --width=450
+yad --center --width=480 --info --title="Success" \
+--text="GrubZilla entries removed.\n\nConfiguration backup:\n<b>$BACKUP_PATH</b>" --width=450
 
 exit 0

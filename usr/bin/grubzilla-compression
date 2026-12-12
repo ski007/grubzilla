@@ -1,0 +1,188 @@
+#!/bin/bash
+# ============================================================
+# GrubZilla - Ustawienia kompresji kopii Clonezilla
+# ============================================================
+
+# 1. Uprawnienia administratora
+if [[ $EUID -ne 0 ]]; then
+    exec pkexec env \
+        DISPLAY="${DISPLAY:-:0}" \
+        XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" \
+        "$0" "$@"
+fi
+
+# 2. Wybór funkcji
+CHOICE=$(yad --list \
+    --title="GrubZilla - Backup Compression" \
+    --width=600 --height=230 \
+    --center \
+    --column="Action" \
+    "Turn backup compression on or off" \
+    "Decompress an existing backup" \
+    --print-column=1 \
+    --button="Select:0" --button="Cancel:1") || exit 0
+
+CHOICE=${CHOICE%|}
+case "$CHOICE" in
+    "Turn backup compression on or off")
+        ;;
+    "Decompress an existing backup")
+        DECOMP_SCRIPT="/usr/bin/grubzilla-decompression"
+
+        if [[ -x "$DECOMP_SCRIPT" ]]; then
+            exec "$DECOMP_SCRIPT"
+        else
+            yad --center --info \
+        --title="GrubZilla - Decompression" \
+        --text="The backup decompression module is still in development."
+            exit 0
+        fi
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+
+# 3. Wykrywanie partycji USB
+USB_DATA_PART=$(blkid -L "CLONEZILLA_DATA")
+
+if [ -z "$USB_DATA_PART" ]; then
+    yad --error --center --info \
+        --title="GrubZilla - Compression" \
+        --text="CLONEZILLA_DATA partition not found."
+    exit 1
+fi
+
+# 3. Własny punkt montowania
+MOUNT_POINT="/mnt/grubzilla_compression_tmp"
+CONF="$MOUNT_POINT/.grubzilla_compression.conf"
+MOUNT_CREATED=0
+
+# Sprzątanie własnego montowania przy każdym zakończeniu skryptu
+cleanup() {
+    if [[ "$MOUNT_CREATED" -eq 1 ]] && mountpoint -q "$MOUNT_POINT"; then
+        if ! umount "$MOUNT_POINT"; then
+            yad --warning --center --info \
+        --title="GrubZilla - Compression" \
+        --text="Could not unmount the temporary mount point:\n\n$MOUNT_POINT\n\nYou can unmount it manually when finished."
+        fi
+    fi
+}
+
+trap cleanup EXIT
+
+mkdir -p "$MOUNT_POINT"
+
+# Sprawdzenie, czy katalog jest już punktem montowania
+if ! mountpoint -q "$MOUNT_POINT"; then
+    if ! mount "$USB_DATA_PART" "$MOUNT_POINT"; then
+        yad --error --center --info \
+        --title="GrubZilla - Compression" \
+        --text="Could not mount the CLONEZILLA_DATA partition."
+        exit 1
+    fi
+    MOUNT_CREATED=1
+fi
+
+# 4. Kontrola, czy zamontowano właściwą partycję
+MOUNT_SOURCE=$(findmnt -rn -M "$MOUNT_POINT" -o SOURCE)
+
+if [[ "$MOUNT_SOURCE" != "$USB_DATA_PART" ]]; then
+    yad --error --center --info \
+        --title="GrubZilla - Compression" \
+        --text="The mount point is in use by another device.\n\nNo settings were changed."
+    exit 1
+fi
+
+# 5. Kontrola prawa zapisu
+MOUNT_OPTIONS=$(findmnt -rn -M "$MOUNT_POINT" -o OPTIONS)
+
+case ",$MOUNT_OPTIONS," in
+    *,rw,*) ;;
+    *)
+        yad --error --center --info \
+        --title="GrubZilla - Compression" \
+        --text="The CLONEZILLA_DATA partition is mounted read-only."
+       
+        exit 1
+        ;;
+esac
+
+# 6. Odczyt ustawienia
+STATUS="on"
+
+if [ -f "$CONF" ] && grep -qx 'STATUS="off"' "$CONF"; then
+    STATUS="off"
+fi
+
+# 6. Odczyt ustawienia
+STATUS="on"
+
+if [ -f "$CONF" ] && grep -qx 'STATUS="off"' "$CONF"; then
+    STATUS="off"
+fi
+
+# 7. Wybór ustawienia
+if [ "$STATUS" = "on" ]; then
+    CURRENT="<span foreground='#2ecc71'>ENABLED</span> (Zstandard -z9p)"
+    NEXT="Turn off compression (-z0)"
+else
+    CURRENT="<span foreground='#e74c3c'>DISABLED</span> (-z0)"
+    NEXT="Turn on compression (Zstandard -z9p)"
+fi
+
+if yad --center --question \
+    --title="GrubZilla - Compression" \
+    --width=430 \
+    --text="Current compression setting:\n\n<b>$CURRENT</b>\n\nChange this setting?\n\nNew setting: <b>$NEXT</b>"; then
+
+    if [ "$STATUS" = "on" ]; then
+        NEW_STATUS="off"
+    else
+        NEW_STATUS="on"
+    fi
+
+    # 8. Bezpieczny zapis atomowy
+    TMP_CONF=$(mktemp "$MOUNT_POINT/.grubzilla_compression.conf.XXXXXX")
+
+    if [ -z "$TMP_CONF" ]; then
+        yad --error --center --info \
+        --title="GrubZilla - Compression" \
+        --text="Could not create a temporary file on the USB drive."
+        exit 1
+    fi
+
+    if ! printf 'STATUS="%s"\n' "$NEW_STATUS" > "$TMP_CONF"; then
+        rm -f -- "$TMP_CONF"
+        yad --error --center --info \
+        --title="GrubZilla - Compression" \
+        --text="Could not save the setting to the USB drive."
+        exit 1
+    fi
+
+    chmod 644 "$TMP_CONF"
+
+    if ! mv -f -- "$TMP_CONF" "$CONF"; then
+        rm -f -- "$TMP_CONF"
+        yad --error --center --info \
+        --title="GrubZilla - Compression" \
+        --text="Could not update the configuration on the USB drive."
+        exit 1
+    fi
+
+    sync
+
+    if [ "$NEW_STATUS" = "on" ]; then
+        RESULT="ENABLED (Zstandard -z9p)"
+    else
+        RESULT="DISABLED (-z0)"
+    fi
+
+    yad --center --info \
+        --title="GrubZilla - Compression" \
+        --text="New setting saved to the USB drive:\n\n<b>$RESULT</b>"
+fi
+
+
+exit 0
+

@@ -1,0 +1,390 @@
+#!/bin/bash
+# GrubZilla - Odzyskiwanie pojedynczych plikow
+# EXT4 + vpartclone + bindfs
+# Obraz i wszystkie widoki dostepne tylko do odczytu.
+
+set -u
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+TITLE="GrubZilla – File Recovery"
+
+BASE_RUN=""
+MOUNT_DATA=""
+CRYPT_VIEW=""
+VIRTUAL=""
+FILESYSTEM=""
+USER_VIEW=""
+VPC_LOG=""
+
+MOUNT_CREATED=0
+CRYPT_CREATED=0
+VIRTUAL_CREATED=0
+FILESYSTEM_CREATED=0
+USER_VIEW_CREATED=0
+
+# Autoryzacja obejmuje jedną sesję, łącznie z odmontowaniem.
+if (( EUID != 0 )); then
+    exec pkexec "$(readlink -f -- "$0")" \
+        "${DISPLAY:-}" "${XAUTHORITY:-$HOME/.Xauthority}" \
+        "${WAYLAND_DISPLAY:-}" "${XDG_RUNTIME_DIR:-}" \
+        "${DBUS_SESSION_BUS_ADDRESS:-}"
+fi
+
+if [[ ! "${PKEXEC_UID:-}" =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s\n' "Run GrubZilla as a regular user." >&2
+    exit 1
+fi
+
+ACCOUNT=$(getent passwd "$PKEXEC_UID") || exit 1
+IFS=: read -r CURRENT_USER _ _ _ _ CURRENT_HOME _ <<< "$ACCOUNT"
+CURRENT_GROUP=$(id -gn -- "$CURRENT_USER") || exit 1
+
+# pkexec czyści środowisko. Te wartości trafiają tylko do aplikacji użytkownika.
+DESKTOP_DISPLAY=${1:-}
+DESKTOP_XAUTHORITY=${2:-$CURRENT_HOME/.Xauthority}
+DESKTOP_WAYLAND_DISPLAY=${3:-}
+DESKTOP_RUNTIME_DIR=${4:-/run/user/$PKEXEC_UID}
+DESKTOP_BUS_ADDRESS=${5:-unix:path=$DESKTOP_RUNTIME_DIR/bus}
+
+desktop_command() {
+    runuser -u "$CURRENT_USER" -- /usr/bin/env \
+        --chdir="$CURRENT_HOME" \
+        DISPLAY="$DESKTOP_DISPLAY" XAUTHORITY="$DESKTOP_XAUTHORITY" \
+        WAYLAND_DISPLAY="$DESKTOP_WAYLAND_DISPLAY" \
+        XDG_RUNTIME_DIR="$DESKTOP_RUNTIME_DIR" DBUS_SESSION_BUS_ADDRESS="$DESKTOP_BUS_ADDRESS" \
+        "$@"
+}
+open_centered_file_manager() {
+    local target_dir="$1"
+    local win_w=1050
+    local win_h=680
+
+    # Uruchomienie menedżera plików w tle
+    desktop_command xdg-open "$target_dir" >/dev/null 2>&1 &
+
+    # Jeśli dostępny jest wmctrl, wyśrodkuj i powiększ okno menedżera plików
+    if desktop_command command -v wmctrl >/dev/null 2>&1; then
+        local scr_size scr_w scr_h pos_x pos_y win_id=""
+        scr_size=$(desktop_command wmctrl -d 2>/dev/null | awk '/\*/ {print $4; exit}')
+        if [[ "$scr_size" =~ ^([0-9]+)x([0-9]+)$ ]]; then
+            scr_w="${BASH_REMATCH[1]}"
+            scr_h="${BASH_REMATCH[2]}"
+            (( win_w > scr_w - 80 )) && win_w=$((scr_w - 80))
+            (( win_h > scr_h - 100 )) && win_h=$((scr_h - 100))
+            pos_x=$(( (scr_w - win_w) / 2 ))
+            pos_y=$(( (scr_h - win_h) / 2 ))
+
+            # Czekamy do 3 sekund na pojawienie się nowego okna (np. user-view)
+            for ((i=0; i<15; i++)); do
+                win_id=$(desktop_command wmctrl -l 2>/dev/null | awk '/user-view/ {print $1; exit}')
+                if [[ -n "$win_id" ]]; then
+                    desktop_command wmctrl -i -r "$win_id" -b remove,maximized_vert,maximized_horz
+                    desktop_command wmctrl -i -r "$win_id" -e "0,${pos_x},${pos_y},${win_w},${win_h}"
+                    desktop_command wmctrl -i -a "$win_id"
+                    break
+                fi
+                sleep 0.2
+            done
+        fi
+    fi
+}
+
+# Wykrywanie programu vpartclone.
+VPARTCLONE=$(command -v vpartclone 2>/dev/null || true)
+
+if [[ -z "$VPARTCLONE" && -x "/usr/lib/grubzilla/vpartclone/vpartclone" ]]; then
+    VPARTCLONE="/usr/lib/grubzilla/vpartclone/vpartclone"
+fi
+
+prepare_runtime() {
+    [[ -z "$BASE_RUN" ]] || return 0
+    BASE_RUN=$(mktemp -d /run/grubzilla-recovery.XXXXXXXX) || return 1
+    # Menedżer plików użytkownika musi móc przejść do widoku bindfs.
+    chmod 711 "$BASE_RUN" || return 1
+    VIRTUAL="$BASE_RUN/virtual"
+    FILESYSTEM="$BASE_RUN/filesystem"
+    CRYPT_VIEW="$BASE_RUN/gocryptfs"
+    USER_VIEW="$BASE_RUN/user-view"
+}
+
+unmount_with_retry() {
+    local target="$1" attempt reason=""
+    for ((attempt=0; attempt<12; attempt++)); do
+        findmnt -rn -M "$target" >/dev/null 2>&1 || return 0
+        if reason=$(umount -- "$target" 2>&1); then
+            return 0
+        fi
+        sleep 0.25
+    done
+    findmnt -rn -M "$target" >/dev/null 2>&1 || return 0
+    warning "$(printf 'Could not unmount:\n%s\n\n%s' "$target" "$reason")"
+    return 1
+}
+
+cleanup() {
+    local name detail
+    (( ! USER_VIEW_CREATED )) || unmount_with_retry "$USER_VIEW" || return
+    (( ! FILESYSTEM_CREATED )) || unmount_with_retry "$FILESYSTEM" || return
+    (( ! VIRTUAL_CREATED )) || unmount_with_retry "$VIRTUAL" || return
+    (( ! CRYPT_CREATED )) || unmount_with_retry "$CRYPT_VIEW" || return
+    (( ! MOUNT_CREATED )) || unmount_with_retry "$MOUNT_DATA" || return
+
+    if [[ -n "$BASE_RUN" ]]; then
+        for name in user-view filesystem virtual gocryptfs usb; do
+            [[ ! -d "$BASE_RUN/$name" ]] || rmdir -- "$BASE_RUN/$name" || break
+        done
+        if ! detail=$(rmdir -- "$BASE_RUN" 2>&1); then
+            warning "$(printf 'Could not remove the working directory:\n%s\n\n%s' "$BASE_RUN" "$detail")"
+        fi
+    fi
+    if [[ -n "$VPC_LOG" && "$VPC_LOG_RETAIN" == 0 ]]; then
+        rm -f -- "$VPC_LOG"
+    fi
+}
+
+VPC_LOG_RETAIN=0
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# Sprawdzenie wymaganych narzedzi.
+for TOOL in runuser yad blkid findmnt mount umount bindfs xdg-open; do
+    if ! command -v "$TOOL" >/dev/null 2>&1; then
+        desktop_command yad --error --title="$TITLE" \
+            --text="Required program not found: $TOOL"
+        exit 1
+    fi
+done
+
+if [[ -z "$VPARTCLONE" ]]; then
+    desktop_command yad --error --title="$TITLE" \
+        --text="Could not find vpartclone on the system or in the GrubZilla bundle."
+    exit 1
+fi
+
+warning() {
+    desktop_command yad --warning --title="$TITLE" --center --width=520 --no-markup --text="$1"
+}
+
+fail() {
+    desktop_command yad --error --title="$TITLE" --center --width=520 --no-markup --text="$1"
+    exit 1
+}
+
+recovery_source=$(desktop_command yad --list --title="Select a Backup Image" --center \
+    --width=620 --height=200 --column=ID --column="Backup Source" \
+    --hide-column=1 --print-column=1 --button="Cancel:1" --button="Select:0" \
+    usb "GrubZilla USB drive (CLONEZILLA_DATA)" \
+    other "Other location (choose a folder)") || exit 0
+
+shopt -s nullglob
+case "${recovery_source%|}" in
+    other)
+        selected_backup=$(desktop_command yad --file-selection --directory \
+            --center --width=850 --height=550 \
+            --filename="${CURRENT_HOME%/}/" \
+            --title="Select a Backup Folder" \
+            --button="Cancel:1" --button="Open:0") || exit 0
+        selected_backup=$(realpath -e -- "$selected_backup") ||
+            fail "The selected backup folder is unavailable."
+        ;;
+    usb)
+        usb_device=$(blkid -L CLONEZILLA_DATA 2>/dev/null || true)
+        if [[ -z "$usb_device" ]]; then
+            usb_device=$(lsblk -rno PATH,LABEL 2>/dev/null |
+                awk '$2 == "CLONEZILLA_DATA" { print $1; exit }')
+        fi
+        [[ -n "$usb_device" ]] ||
+            fail "CLONEZILLA_DATA partition not found. Connect the GrubZilla USB drive."
+
+        while IFS= read -r escaped_mount; do
+            printf -v usb_mount '%b' "$escaped_mount"
+            if [[ -d "$usb_mount" && -r "$usb_mount" && -x "$usb_mount" ]]; then
+                MOUNT_DATA="$usb_mount"
+                break
+            fi
+        done < <(findmnt -rn -S "$usb_device" -o TARGET)
+
+        if [[ -z "$MOUNT_DATA" ]]; then
+            prepare_runtime || fail "Could not create the working directory."
+            MOUNT_DATA="$BASE_RUN/usb"
+            mkdir -- "$MOUNT_DATA" ||
+                fail "Could not prepare the USB mount point."
+            mount -o ro "$usb_device" "$MOUNT_DATA" ||
+                fail "Could not mount the backup drive."
+            MOUNT_CREATED=1
+        fi
+
+        backups=()
+        rows=()
+        candidates=("$MOUNT_DATA/DEKOMPRESOWANE/"* "$MOUNT_DATA/"*)
+        for ((index=${#candidates[@]}-1; index>=0; index--)); do
+            backup=${candidates[index]}
+            [[ -d "$backup" && ! -e "$backup/.GRUBZILLA_INCOMPLETE" ]] || continue
+            [[ -f "$backup/parts" || -f "$backup/gocryptfs.conf" ]] || continue
+            uncompressed=("$backup/"*.ext4-ptcl-img.uncomp)
+            compressed=("$backup/"*.ext4-ptcl-img.zst "$backup/"*.ext4-ptcl-img.zst.a*)
+            format="Other format"
+            if (( ${#uncompressed[@]} )); then
+                format="EXT4 / Partclone / uncompressed"
+            elif (( ${#compressed[@]} )); then
+                format="EXT4 / Partclone / Zstandard"
+            fi
+            if [[ -f "$backup/gocryptfs.conf" ]]; then
+                [[ "$format" != "Other format" ]] || format="Format detected after unlocking"
+                format+=" / gocryptfs"
+            fi
+            rows+=("${#backups[@]}" "${backup#"$MOUNT_DATA"/}" "$format")
+            backups+=("$backup")
+        done
+        if (( ${#backups[@]} == 0 )); then
+            desktop_command yad --info --title="$TITLE" --center --text="No Clonezilla backups found."
+            exit 0
+        fi
+
+        selection=$(desktop_command yad --list --title="$TITLE" --width=930 --height=450 --center \
+            --no-markup --column=ID --column="Backup" --column="Detected Format" \
+            --hide-column=1 --print-column=1 \
+            --button="Close:1" --button="Open Backup:0" "${rows[@]}") || exit 0
+        selection=${selection%|}
+        [[ "$selection" =~ ^(0|[1-9][0-9]*)$ && "$selection" -lt ${#backups[@]} ]] || exit 0
+        selected_backup=${backups[$selection]}
+        ;;
+    *) exit 0 ;;
+esac
+
+[[ -d "$selected_backup" && ${selected_backup##*/} != .grubzilla-incomplete.* &&
+   ! -e "$selected_backup/.GRUBZILLA_INCOMPLETE" ]] ||
+    fail "Select a folder containing a complete backup."
+
+if [[ -f "$selected_backup/gocryptfs.conf" ]]; then
+    command -v gocryptfs >/dev/null ||
+        fail "gocryptfs is required to open an encrypted backup."
+    prepare_runtime || fail "Could not create the working directory."
+    mkdir -m 700 -- "$CRYPT_VIEW" ||
+        fail "Could not prepare the gocryptfs mount point."
+    password=$(desktop_command yad --entry --title="$TITLE" --width=580 --center --hide-text \
+        --entry-label="Enter the password for the selected backup" \
+        --button="Cancel:1" --button="OK:0") || exit 0
+    [[ -n "$password" ]] || exit 0
+    if ! gocryptfs -q -ro -passfile /dev/stdin \
+            "$selected_backup" "$CRYPT_VIEW" <<< "$password"; then
+        unset password
+        fail "Could not open the encrypted backup. Check the password and make sure FUSE is available."
+    fi
+    unset password
+    CRYPT_CREATED=1
+    IMAGE_FILE=$(find "$CRYPT_VIEW" -maxdepth 1 -type f \
+        -name '*.ext4-ptcl-img.uncomp' -print -quit) || exit 1
+else
+    IMAGE_FILE=$(find "$selected_backup" -maxdepth 1 -type f \
+        -name '*.ext4-ptcl-img.uncomp' -print -quit) ||
+        fail "Could not read the selected folder."
+fi
+
+if [[ -z "$IMAGE_FILE" ]]; then
+    warning $'The selected folder does not contain an uncompressed EXT4/Partclone image (.uncomp).\n\nIf the backup is compressed, choose Compression → Decompress an existing backup first.'
+    exit 0
+fi
+
+prepare_runtime || fail "Could not create the working directory."
+mkdir -- "$VIRTUAL" "$FILESYSTEM" "$USER_VIEW" ||
+    fail "Could not prepare the mount points."
+
+# Uruchomienie vpartclone.
+VPC_LOG=$(mktemp -t grubzilla-vpartclone.XXXXXXXX) || fail "Could not create the vpartclone log file."
+"$VPARTCLONE" -v -m "$VIRTUAL" "$IMAGE_FILE" \
+    > "$VPC_LOG" 2>&1 &
+
+# Czekamy na pojawienie sie montowania FUSE.
+VPC_READY=0
+
+for ((i=0; i<30; i++)); do
+    if findmnt -rn -M "$VIRTUAL" >/dev/null 2>&1; then
+        VPC_READY=1
+        VIRTUAL_CREATED=1
+        break
+    fi
+    sleep 0.5
+done
+
+if [[ "$VPC_READY" -ne 1 ]]; then
+    VPC_LOG_RETAIN=1
+    chown -- "$CURRENT_USER" "$VPC_LOG"
+    desktop_command yad --error --title="$TITLE" \
+        --center \
+        --text="Could not start the virtual partition.\n\nLog:\n$VPC_LOG"
+    exit 1
+fi
+
+# Wirtualny plik obrazu.
+VIRTUAL_IMAGE="$VIRTUAL/$(basename "$IMAGE_FILE")"
+
+if [[ ! -f "$VIRTUAL_IMAGE" ]]; then
+    desktop_command yad --error --title="$TITLE" \
+        --center \
+        --text="The virtual partition image was not found."
+    exit 1
+fi
+
+# Montowanie EXT4 tylko do odczytu.
+if ! mount -t ext4 -o loop,ro,noload \
+    "$VIRTUAL_IMAGE" "$FILESYSTEM"; then
+
+    desktop_command yad --error --title="$TITLE" \
+        --center \
+        --text="Could not mount the EXT4 file system."
+    exit 1
+fi
+
+FILESYSTEM_CREATED=1
+
+
+# Widok bindfs: zwykly uzytkownik, bez mozliwosci zapisu.
+if ! bindfs -r \
+    --force-user="$CURRENT_USER" \
+    --force-group="$CURRENT_GROUP" \
+    "$FILESYSTEM" "$USER_VIEW"; then
+
+    desktop_command yad --error --title="$TITLE" \
+        --center \
+        --text="Could not set up the read-only view using bindfs."
+    exit 1
+fi
+
+USER_VIEW_CREATED=1
+
+# Widok bindfs
+if ! findmnt -rn -M "$USER_VIEW" >/dev/null 2>&1; then
+    desktop_command yad --error --title="$TITLE" \
+        --text="bindfs did not create the expected mount."
+    exit 1
+fi
+
+# Informacja o bezpieczenstwie przed otwarciem menedzera plikow.
+if ! desktop_command yad --info \
+    --title="$TITLE" \
+    --width=600 \
+    --center \
+    --text-align=center \
+    --button="Browse Backup:0" \
+    --button="Cancel:1" \
+    --text="<span foreground='black'><b>The backup is ready to browse.</b></span>\n\n<span foreground='#2e7d32'><b>IMPORTANT:</b></span> All files are read-only.\n\nYou can copy files to your drive. The contents of the backup cannot be changed or deleted.\n\nThe file manager will open using your regular user account."; then
+    exit 0
+fi
+
+
+# Otwarcie widoku w domyślnym menedżerze plików (wyśrodkowane 1050x680)
+open_centered_file_manager "$USER_VIEW"
+
+# Okno kontrolne w rogu ekranu, żeby nie zasłaniało menedżera plików
+desktop_command yad --info --title="$TITLE" --width=460 \
+    --posx=30 --posy=50 \
+    --on-top \
+    --text-align=center \
+    --button="Finish Browsing:0" \
+    --text="You can now browse files and copy them to your drive.\n\nWhen finished:\n1. Close the file manager window.\n2. Select <b>Finish Browsing</b>.\n\nGrubZilla will safely unmount the backup."
+
+
+exit 0
+

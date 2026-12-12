@@ -1,17 +1,19 @@
 Package: grubzilla
-Version: 1.1-2
+Version: 1.1-5
 Section: utils
 Priority: optional
-Architecture: all
-Depends: zenity, yad, xdg-utils, grub-common, gdisk, parted, wget, binutils
-Installed-Size: 1100
-Maintainer: ski777000 <ski777000@gmail.com>
-Description: Automatic Linux system backup using CloneZilla from the GRUB menu.
- It adds entries to the GRUB menu in the 40_custom file and scripts to the ext4 partition on the USB drive.
- For this to work correctly, a CloneZilla ISO file must be present on a FAT32 partition
- named /clonezilla.iso on the USB drive.
+Architecture: amd64
+Depends: libc6, pkexec | policykit-1, zenity, yad, xdg-utils, grub-common, gdisk, parted, wget, binutils, e2fsprogs, fuse3, bindfs, sudo, zstd, gocryptfs, python3:any, pv, rsync
+Recommends: partclone, wmctrl
+Installed-Size: 56832
+Maintainer: ski007 <ski777000@gmail.com>
+Description: Automated Linux system backups with Clonezilla from the GRUB menu
+ GrubZilla adds boot menu entries to 40_custom 
+ and scripts on a USB with an ext4 partition.
+ It requires the Clonezilla ISO at /clonezilla.iso 
+ on the USB drive's FAT32 partition.
  .
- Autorzy:
+ Authors:
   - ski007 (ski777000@gmail.com) - idea, testing, development
-  - Gemini - coding support
+  - Gemini/ChatGPT - coding support
 
