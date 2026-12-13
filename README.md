@@ -189,3 +189,13 @@ sudo chmod +x /usr/share/grubzilla/grubzilla-scripts/updater_GRUB.sh
 > **FINAL BOOT REQUIREMENT**
 >
 > For Clonezilla images to execute unattended from the bootloader, your <mark>**GrubZilla USB storage drive MUST be connected before system power-on** (prior to the GRUB screen displaying).</mark>
+
+
+
+
+
+
+PS:
+I performed several tests backing up a Linux Mint system to an external USB drive—an enclosure containing a standard 512GB Samsung laptop SSD, supporting the **USB-C 3.2** standard (**10 Gbps**).
+Partition size: **96 GB** / Used space: **60 GB** / Free space: **36 GB**.
+Using standard compression (**-z9p**) and **verifying the restorability** of the backup, the total time to complete the system backup was **2.5 minutes**.
