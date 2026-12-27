@@ -13,7 +13,7 @@ ISO_FILENAME="clonezilla.iso"
 MOUNT_DIR="/mnt/clonezilla_data"
 GRUB_CUSTOM="/etc/grub.d/40_custom"
 MOUNT_ISO="/mnt/clonezilla_iso"
-SOURCE_SKRYPTY="/usr/share/grubzilla/grubzilla-skrypty"
+SOURCE_SCRIPTS="/usr/share/grubzilla/grubzilla-scripts"
 
 # --- Funkcja wykrywania Windows ---
 detect_windows() {
@@ -114,9 +114,9 @@ mkdir -p "$MOUNT_DIR"
 mount "$PART2" "$MOUNT_DIR"
 
 # 1. Kopiowanie zasobów z paczki .deb
-if [ -d "$SOURCE_SKRYPTY" ]; then
-    cp -r "$SOURCE_SKRYPTY" "$MOUNT_DIR/"
-    chmod -R 777 "$MOUNT_DIR/grubzilla-skrypty"
+if [ -d "$SOURCE_SCRIPTS" ]; then
+    cp -r "$SOURCE_SCRIPTS" "$MOUNT_DIR/"
+    chmod -R 777 "$MOUNT_DIR/grubzilla-scripts"
 fi
 
 # 2. Skrypty Linux

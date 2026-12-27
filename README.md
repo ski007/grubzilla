@@ -178,6 +178,24 @@ Here, you can choose the destination path for saving the decompressed image; not
 </p>
 
 
+
+
+### 10. **Bootable USB** (Failure of the GRUB bootloader and its menu)
+
+
+
+Since it is possible that, in addition to an operating system failure, you might also be unable to launch the GRUB bootloader and its menu, a "**Bootable USB**" option has been added to the GrubZilla menu. This allows you to make your USB drive bootable. **Please note:** this option will only work correctly if you have first run the "**Updater GRUB**" utility, which creates a file named **grubzilla_full_config.txt** containing the full configuration of your system's GRUB menu (including settings from the `40_custom` file) on the **CLONEZILLA** (FAT32) partition.
+
+Should such a situation occur—where the GRUB menu fails to load—you can boot your computer from this USB drive. Simply restart your computer, press the key that opens the boot menu (e.g., F12, F11, or Esc), and select your USB drive from the list. This will launch the backup GRUB bootloader and the menu that you previously installed onto the USB drive.
+
+Appearance of the emergency GRUB menu:
+
+
+
+<img src="/home/kris/git/grubzilla/img/777.jpg" style="zoom:50%;" />
+
+
+
 **Other:**
 
 If administrative scripts are run directly in the terminal, you should check the permissions required to execute them, for example:
@@ -190,16 +208,8 @@ sudo chmod +x /usr/share/grubzilla/grubzilla-scripts/updater_GRUB.sh
 >
 > For Clonezilla images to execute unattended from the bootloader, your <mark>**GrubZilla USB storage drive MUST be connected before system power-on** (prior to the GRUB screen displaying).</mark>
 
-................................................
-................................................
-................................................
-................................................
-................................................
-................................................
-................................................
-................................................
+
 
 PS:
 I performed several tests backing up a Linux Mint system to an external USB drive—an enclosure containing a standard 512GB Samsung laptop SSD, supporting the **USB-C 3.2** standard (**10 Gbps**).
 Partition size: **96 GB** / Used space: **60 GB** / Free space: **36 GB**.
-Using standard compression (**-z9p**) and **verifying the restorability** of the backup, the total time to complete the system backup was **2.5 minutes**.

@@ -1,0 +1,186 @@
+#!/bin/bash
+# =================================================================
+# GrubZilla - Bootable USB (UEFI/BIOS GRUB & Config Sync)
+# =================================================================
+
+MAIN_ICON="/usr/share/icons/hicolor/64x64/apps/bootable-usb.png"
+[ ! -f "$MAIN_ICON" ] && MAIN_ICON="drive-removable-media-usb"
+
+# 0. Podniesienie uprawnień z zachowaniem środowiska graficznego X11
+if [[ "$EUID" -ne 0 ]]; then
+    exec pkexec env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" "$0" "$@"
+fi
+
+# 1. Wykrywanie partycji FAT32 (CLONEZILLA lub po ID_USB z 40_custom)
+PARTYCJA_USB=$(blkid -L "CLONEZILLA" 2>/dev/null)
+
+if [ -z "$PARTYCJA_USB" ] && [ -f "/etc/grub.d/40_custom" ]; then
+    UUID_USB=$(grep -m1 "# ID_USB:" /etc/grub.d/40_custom | cut -d':' -f2 | tr -d '[:space:]')
+    if [ -n "$UUID_USB" ]; then
+        PARTYCJA_USB=$(blkid -U "$UUID_USB" 2>/dev/null)
+    fi
+fi
+
+if [ -z "$PARTYCJA_USB" ]; then
+    yad --error --title="GrubZilla - Bootable USB" --window-icon="$MAIN_ICON" --width=460 --center \
+        --text="<span size='large' weight='bold'>USB drive (CLONEZILLA) not found!</span>\n\nPlease connect your GrubZilla USB drive and try again." \
+        --button="OK:0"
+    exit 1
+fi
+
+# Automatyczne montowanie, jeśli partycja nie jest zamontowana
+PUNKT_MONTOWANIA=$(findmnt -nr -o TARGET -S "$PARTYCJA_USB" 2>/dev/null)
+if [ -z "$PUNKT_MONTOWANIA" ]; then
+    mkdir -p /mnt/grubzilla_usb
+    mount "$PARTYCJA_USB" /mnt/grubzilla_usb
+    PUNKT_MONTOWANIA="/mnt/grubzilla_usb"
+fi
+
+DYSK_USB="/dev/$(lsblk -no pkname "$PARTYCJA_USB" | head -n 1)"
+TABELA_PARTYCJI=$(lsblk -no PTTYPE "$DYSK_USB" | head -n 1)
+
+PLIK_KONFIG_USB="$PUNKT_MONTOWANIA/grubzilla_full_config.txt"
+PLIK_40_CUSTOM="/etc/grub.d/40_custom"
+
+# 2. Dwukierunkowa synchronizacja: 40_custom <-> grubzilla_full_config.txt
+if [ -f "$PLIK_40_CUSTOM" ] && [ -f "$PLIK_KONFIG_USB" ]; then
+    BLOK_SYSTEMOWY=$(sed -n '/### GRUBZILLA START ###/,/### GRUBZILLA KONIEC ###/p' "$PLIK_40_CUSTOM")
+    BLOK_USB=$(cat "$PLIK_KONFIG_USB")
+
+    if [ -n "$BLOK_SYSTEMOWY" ] && [ "$BLOK_SYSTEMOWY" != "$BLOK_USB" ]; then
+        AKCJA=$(yad --list --radiolist --title="GrubZilla - Configuration Sync" \
+            --window-icon="$MAIN_ICON" --width=680 --height=310 --center \
+            --text="<b>Difference detected between system GRUB (40_custom) and USB (grubzilla_full_config.txt).</b>\nChoose how to synchronize:" \
+            --column="Select" --column="Action ID":HD --column="Description" \
+            TRUE "SYS_TO_USB" "Update USB config from system (40_custom -> USB)" \
+            FALSE "USB_TO_SYS" "Restore system GRUB from USB (USB -> 40_custom)" \
+            FALSE "SKIP" "Keep current files without synchronization" \
+            --print-column=2 --separator="" --button="Cancel:1" --button="Continue:0")
+
+        [ $? -ne 0 ] && exit 0
+
+        case "$AKCJA" in
+            "SYS_TO_USB")
+                echo "$BLOK_SYSTEMOWY" > "$PLIK_KONFIG_USB"
+                ;;
+            "USB_TO_SYS")
+                {
+                    echo '#!/bin/sh'
+                    echo 'exec tail -n +3 $0'
+                    echo ""
+                    cat "$PLIK_KONFIG_USB"
+                } > "$PLIK_40_CUSTOM"
+                chmod +x "$PLIK_40_CUSTOM"
+                update-grub 2>/dev/null || grub-mkconfig -o /boot/grub/grub.cfg 2>/dev/null
+                ;;
+        esac
+    fi
+fi
+
+if [ ! -f "$PLIK_KONFIG_USB" ]; then
+    yad --error --title="GrubZilla - Bootable USB" --window-icon="$MAIN_ICON" --width=480 --center \
+        --text="<span size='large' weight='bold'>Configuration file missing on USB!</span>\n\nFile not found: <i>$PLIK_KONFIG_USB</i>\nPlease run <b>GrubZilla</b> setup first." \
+        --button="OK:0"
+    exit 1
+fi
+
+# 3. Widoczny pasek postępu podczas pracy
+PLIK_STATUSU=$(mktemp)
+
+(
+    echo "15"
+    echo "# Detecting USB device $DYSK_USB ($PARTYCJA_USB)..."
+    sleep 0.6
+
+    STATUS_UEFI="Already installed"
+    STATUS_BIOS="Skipped (GPT partition table)"
+
+    if [ ! -d "$PUNKT_MONTOWANIA/EFI/BOOT" ] || [ ! -d "$PUNKT_MONTOWANIA/boot/grub" ]; then
+        echo "40"
+        echo "# Installing UEFI bootloader (x86_64-efi) on $PARTYCJA_USB..."
+        if grub-install --target=x86_64-efi \
+            --efi-directory="$PUNKT_MONTOWANIA" \
+            --boot-directory="$PUNKT_MONTOWANIA/boot" \
+            --removable --recheck >/dev/null 2>&1; then
+            STATUS_UEFI="<span color='#2e7d32'><b>Installed (OK)</b></span>"
+        else
+            STATUS_UEFI="<span color='#c62828'><b>Failed (missing grub-efi-amd64-bin)</b></span>"
+        fi
+
+        echo "70"
+        echo "# Checking Legacy BIOS support..."
+        CZY_BIOS_GRUB=$(parted -s "$DYSK_USB" print 2>/dev/null | grep -i "bios_grub")
+        if [ "$TABELA_PARTYCJI" == "dos" ] || [ -n "$CZY_BIOS_GRUB" ]; then
+            if grub-install --target=i386-pc \
+                --boot-directory="$PUNKT_MONTOWANIA/boot" \
+                "$DYSK_USB" >/dev/null 2>&1; then
+                STATUS_BIOS="<span color='#2e7d32'><b>Installed (OK)</b></span>"
+            else
+                STATUS_BIOS="<span color='#c62828'><b>Failed (missing grub-pc-bin)</b></span>"
+            fi
+        fi
+    else
+        echo "60"
+        echo "# GRUB bootloader already exists – refreshing menu..."
+        sleep 0.6
+    fi
+
+    echo "90"
+    echo "# Writing high-visibility GRUB menu (1024x768) and syncing disk..."
+    mkdir -p "$PUNKT_MONTOWANIA/boot/grub"
+    cat << 'EOF' > "$PUNKT_MONTOWANIA/boot/grub/grub.cfg"
+set timeout=10
+set default=0
+
+insmod part_gpt
+insmod part_msdos
+insmod fat
+insmod ext2
+insmod search_fs_uuid
+insmod all_video
+insmod gfxterm
+
+set gfxmode=1024x768,800x600,auto
+set gfxpayload=keep
+terminal_output gfxterm
+
+set menu_color_normal=white/black
+set menu_color_highlight=black/light-green
+
+EOF
+
+    cat "$PLIK_KONFIG_USB" >> "$PUNKT_MONTOWANIA/boot/grub/grub.cfg"
+    sync
+    sleep 0.5
+
+    # Zapisanie raportu do pliku tymczasowego, aby wyświetlić go w głównym procesie
+    cat << EOF > "$PLIK_STATUSU"
+<b>Device:</b> $DYSK_USB ($PARTYCJA_USB)
+<b>Mount point:</b> $PUNKT_MONTOWANIA
+<b>Partition table:</b> ${TABELA_PARTYCJI^^}
+<b>UEFI Bootloader:</b> $STATUS_UEFI
+<b>Legacy BIOS:</b> $STATUS_BIOS
+<b>Menu Config:</b> <span color='#2e7d32'><b>Updated &amp; Synced (1024x768)</b></span>
+EOF
+
+    echo "100"
+    echo "# Completed!"
+    sleep 0.3
+) | yad --progress --title="GrubZilla - Bootable USB" --window-icon="$MAIN_ICON" \
+    --width=500 --center --auto-close --no-cancel \
+    --text="<span size='large' weight='bold'>Configuring Bootable USB...</span>\nPlease wait while GRUB files are being written."
+
+# 4. Czytelny raport końcowy (kompaktowe okno z całą informacją)
+RAPORT=""
+if [ -s "$PLIK_STATUSU" ]; then
+    RAPORT=$(cat "$PLIK_STATUSU")
+else
+    RAPORT="<b>Device:</b> $DYSK_USB ($PARTYCJA_USB)\n<b>Mount point:</b> $PUNKT_MONTOWANIA\n<b>Menu Config:</b> Updated &amp; Synced"
+fi
+rm -f "$PLIK_STATUSU"
+
+yad --info --title="GrubZilla - Bootable USB" --window-icon="$MAIN_ICON" \
+    --width=560 --height=360 --fixed --center \
+    --text="<span size='x-large' weight='bold' color='#2e7d32'>Bootable USB is ready!</span>\n\n$RAPORT\n\n<i>Tip: To boot from this USB drive, restart your PC and press your Boot Menu key (e.g., F12, F11, Esc).</i>" \
+    --button="OK:0"
+

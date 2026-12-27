@@ -1,9 +1,9 @@
 Package: grubzilla
-Version: 1.1-5
+Version: 1.1-6
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: libc6, pkexec | policykit-1, zenity, yad, xdg-utils, grub-common, gdisk, parted, wget, binutils, e2fsprogs, fuse3, bindfs, sudo, zstd, gocryptfs, python3:any, pv, rsync
+Depends: libc6, pkexec | policykit-1, zenity, yad, xdg-utils, grub-common, gdisk, parted, wget, binutils, e2fsprogs, fuse3, bindfs, sudo, zstd, gocryptfs, python3:any, pv, rsync, grub-efi-amd64-bin
 Recommends: partclone, wmctrl
 Installed-Size: 56832
 Maintainer: ski007 <ski777000@gmail.com>

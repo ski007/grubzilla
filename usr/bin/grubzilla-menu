@@ -19,6 +19,7 @@ ICO_RECOVERY="$PATH_ICO/loupe.png"
 ICO_CRYPT="$PATH_ICO/security-high.png"
 ICO_COMP="$PATH_ICO/compress.png"
 ICO_HELP="$PATH_ICO/help.png"
+ICO_BOOTABLE="$PATH_ICO/bootable-usb.png"
 
 [ ! -f "$ICO_MAIN" ] && ICO_MAIN="system-run"
 [ ! -f "$ICO_REFRESH" ] && ICO_REFRESH="view-refresh"
@@ -29,6 +30,7 @@ ICO_HELP="$PATH_ICO/help.png"
 [ ! -f "$ICO_CRYPT" ] && ICO_CRYPT="security-high"
 [ ! -f "$ICO_COMP" ] && ICO_COMP="package-x-generic"
 [ ! -f "$ICO_HELP" ] && ICO_HELP="help-browser"
+[ ! -f "$ICO_BOOTABLE" ] && ICO_BOOTABLE="drive-removable-media-usb"
 
 # 3. Zbudowanie elementów listy w bezpiecznej tablicy
 ELEMENTS=(
@@ -36,6 +38,7 @@ ELEMENTS=(
     "$ICO_REFRESH" "<span size='large' weight='bold'>Updater GRUB</span>" "<span size='medium'>Add GRUB entries for all systems configured on the USB drive</span>"
     "$ICO_CLEAR" "<span size='large' weight='bold'>Remover GRUB</span>" "<span size='medium'>Remove all GrubZilla entries from the GRUB menu</span>"
     "$ICO_SEARCH" "<span size='large' weight='bold'>Verifier USB</span>" "<span size='medium'>Check whether the USB drive UUID matches the GRUB configuration</span>"
+    "$ICO_BOOTABLE" "<span size='large' weight='bold'>Bootable USB</span>" "<span size='medium'>Make the USB drive bootable and sync GRUB rescue configuration</span>"
     "$ICO_PICK" "<span size='large' weight='bold'>Backup selection</span>" "<span size='medium'>Select a specific image from the USB drive and add an entry to the GRUB menu</span>"
     "$ICO_RECOVERY" "<span size='large' weight='bold'>File Recovery</span>" "<span size='medium'>Browse a Clonezilla backup and copy individual files</span>"
     "$ICO_CRYPT" "<span size='large' weight='bold'>Encryption</span>" "<span size='medium'>Turn encryption on or off and choose how to enter the password</span>"
@@ -46,7 +49,7 @@ ELEMENTS=(
 # 4. Wyświetlanie listy
 WYBOR=$(yad --list --title="GrubZilla - Control Panel" \
     --window-icon="$MAIN_ICON" \
-    --width=1150 --height=720 --center --fixed \
+    --width=1150 --height=800 --center --fixed \
     --image-column=1 \
     --text="<span size='x-large' weight='bold' color='#2e7d32'>Welcome to GrubZilla!</span>\n<span size='large'>Choose a task:</span>" \
     --text-align=center \
@@ -60,6 +63,7 @@ case "$WYBOR" in
     *"Updater GRUB"*) /usr/bin/updater-GRUB ;;
     *"Remover GRUB"*) /usr/bin/remover-GRUB ;;
     *"Verifier USB"*) /usr/bin/verifier-usb ;;
+    *"Bootable USB"*) /usr/bin/grubzilla-bootable-usb ;;
     *"Backup selection"*) /usr/bin/grubzilla-wybor ;;
     *"File Recovery"*)
         if [[ "$EUID" -eq 0 ]]; then
