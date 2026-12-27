@@ -192,8 +192,9 @@ Appearance of the emergency GRUB menu:
 
 
 
-<img src="img/777.jpg" width="50%" />
-
+<p align="center">
+  <img src="img/777.jpg" width="50%" />
+</p>
 
 
 **Other:**
