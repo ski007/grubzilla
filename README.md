@@ -192,7 +192,7 @@ Appearance of the emergency GRUB menu:
 
 
 
-<img src="/home/kris/git/grubzilla/img/777.jpg" style="zoom:50%;" />
+<img src="img/777.jpg" width="50%" />
 
 
 
